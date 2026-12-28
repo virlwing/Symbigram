@@ -93,7 +93,7 @@ Observed output:
 ```
 PASS: 28 checks against tests/vectors/golden.txt
 PASS: 52 signaling checks against gotd fixtures and edge cases
-PASS: 43 stateful control-channel checks
+PASS: 46 stateful control-channel checks
 PASS: 51 call-controller checks
 PASS: 32 ICE candidate/STUN checks
 PASS: 23 ICE-agent checks
@@ -108,7 +108,7 @@ PASS: 41 jitter-buffer checks
 PASS: 23 end-to-end media checks
 ```
 
-That is 401 harness assertions, all passing. CTest reports 12/12 tests passed.
+That is 404 harness assertions, all passing. CTest reports 12/12 tests passed.
 The counts are assertion counts, not code-coverage numbers.
 
 What the tests actually establish:

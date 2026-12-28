@@ -71,9 +71,9 @@ The call protocol is audio-only: the video flag is zero in `requestCall` and
   v0.180.0 fixtures.
 - The original Qt 4.7.4/QML GUI target still compiles and links.
 - `SymbigramS60.pro` compiles and links with the Qt 4.7.3 S60v5 GCCE kit.
-- The vendored C89 engine's host suite passes 12/12 tests / 401 checks, including
+- The vendored C89 engine's host suite passes 12/12 tests / 404 checks, including
   52 checks for tgcalls V2 InitialSetup, Candidates, MediaState and
-  NegotiateChannels JSON, 43 for the stateful control channel (gotd-exact
+  NegotiateChannels JSON, 46 for the stateful control channel (gotd-exact
   sequences/acks, chaining, replay and forged packets), 51 for the two-role
   call-setup controller (setup/candidates/negotiation, remote-offer-first path,
   SSRC capture and ACK draining), 32 for Pion-exact ICE STUN Binding messages,

@@ -109,6 +109,42 @@ int call_control_send_acks(call_control *c, void *packet_out, hal_size packet_ca
     return HAL_OK;
 }
 
+int call_control_send_ack_list(call_control *c, const hal_u32 *ack_seqs,
+                               hal_size ack_count, void *packet_out,
+                               hal_size packet_cap, hal_size *packet_len)
+{
+    hal_u8 body[5u + 5u * CALL_CONTROL_MAX_PENDING_ACKS];
+    hal_u32 seq;
+    hal_size body_len;
+    int rc;
+
+    if (packet_len != NULL) *packet_len = 0u;
+    if (c == NULL || !c->ready || ack_seqs == NULL || ack_count == 0u
+        || ack_count > CALL_CONTROL_MAX_PENDING_ACKS || packet_out == NULL)
+        return HAL_ERR_INVAL;
+    seq = (c->out_seq + 1u) & CALL_SIG_COUNTER_MASK;
+    rc = call_sig_build_acks_body(seq, ack_seqs, ack_count, body, sizeof(body), &body_len);
+    if (rc != HAL_OK) return rc;
+    rc = call_sig_encrypt_packet(c->key, c->is_caller ? HAL_TRUE : HAL_FALSE,
+                                body, body_len, (hal_u8 *)packet_out, packet_cap,
+                                packet_len);
+    if (rc != HAL_OK) return rc;
+    c->out_seq = seq;
+    return HAL_OK;
+}
+
+int call_control_drain_acks(call_control *c, hal_u32 *out, hal_size cap,
+                            hal_size *count)
+{
+    if (count != NULL) *count = 0u;
+    if (c == NULL || out == NULL || count == NULL) return HAL_ERR_INVAL;
+    if (cap < c->ack_count) return HAL_ERR_NOMEM;
+    if (c->ack_count != 0u) memcpy(out, c->to_ack, c->ack_count * sizeof(hal_u32));
+    *count = c->ack_count;
+    c->ack_count = 0u;
+    return HAL_OK;
+}
+
 int call_control_receive(call_control *c, const void *packet, hal_size packet_len,
                          call_control_message_fn cb, void *user,
                          int *message_count)

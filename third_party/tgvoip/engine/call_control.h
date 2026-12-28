@@ -69,6 +69,18 @@ int call_control_send_message(call_control *c, const void *payload,
 int call_control_send_acks(call_control *c, void *packet_out, hal_size packet_cap,
                            hal_size *packet_len);
 
+/* Seal an explicit ack list without consuming the internal "received" queue.
+ * This is for hosts that already drain acks themselves; 1..MAX_PENDING_ACKS
+ * entries are supported. */
+int call_control_send_ack_list(call_control *c, const hal_u32 *ack_seqs,
+                               hal_size ack_count, void *packet_out,
+                               hal_size packet_cap, hal_size *packet_len);
+
+/* Copy and clear the internal acknowledgement queue.  All entries are drained;
+ * HAL_ERR_NOMEM is returned (without changing the queue) when cap is too small. */
+int call_control_drain_acks(call_control *c, hal_u32 *out, hal_size cap,
+                            hal_size *count);
+
 /*
  * Open one incoming packet.  Payloads are delivered through cb (which may be
  * NULL); cb must not call back into this channel.  A malformed, forged or

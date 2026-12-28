@@ -132,6 +132,9 @@ int main(int argc, char **argv)
     call_control c5;
     call_control c6;
     call_control c7;
+    hal_u32 drained[4];
+    hal_size drained_count;
+    hal_size acklist_len;
     char initial_json[2048];
     hal_size initial_len;
     call_signal_message sig;
@@ -190,6 +193,15 @@ int main(int argc, char **argv)
     CHECK(msg_count == 1 && cap.count == 1 && cap.lens[0] == (hal_size)callee_payload_len
           && memcmp(cap.payloads[0], callee_payload, (hal_size)callee_payload_len) == 0,
           "caller gets callee JSON");
+    CHECK(call_control_drain_acks(&caller, drained, 4u, &drained_count) == HAL_OK
+          && drained_count == 1u && call_control_pending_acks(&caller) == 0u,
+          "explicit ack drain");
+    CHECK(call_control_send_ack_list(&caller, drained, drained_count, packet,
+                                     sizeof(packet), &acklist_len) == HAL_OK,
+          "explicit ack list packet");
+    CHECK(call_control_receive(&callee, packet, acklist_len, on_message, &cap,
+                               &msg_count) == HAL_OK && msg_count == 0,
+          "callee opens explicit ack packet");
 
     /* A packet may carry several chained records. */
     call_control_init(&c3, key, HAL_TRUE);
