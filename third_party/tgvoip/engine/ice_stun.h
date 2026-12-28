@@ -94,6 +94,9 @@ typedef struct ice_stun_message {
     int has_fingerprint;
 } ice_stun_message;
 
+/* True when a UDP datagram looks like a STUN message (RFC 7983 demux). */
+int ice_stun_is_message(const hal_u8 *data, hal_size len);
+
 /* Structural decode; does not verify the keyed integrity. */
 int ice_stun_parse(const hal_u8 *msg, hal_size len, ice_stun_message *out);
 

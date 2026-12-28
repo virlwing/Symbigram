@@ -75,6 +75,7 @@ add_library(tgvoip_engine STATIC
     engine/call_controller.c
     engine/dtls_srtp.c
     engine/ice_stun.c
+    engine/ice_agent.c
     engine/srtp.c
 )
 target_include_directories(tgvoip_engine PUBLIC
@@ -126,6 +127,13 @@ tgvoip_strict_c89(test_signaling)
 add_test(NAME test_signaling
     COMMAND test_signaling "${CMAKE_CURRENT_SOURCE_DIR}/tests/vectors/signaling_golden.txt"
 )
+
+add_executable(test_ice_agent
+    tests/test_ice_agent.c
+)
+target_link_libraries(test_ice_agent PRIVATE tgvoip_engine tgvoip_hal_sim)
+tgvoip_strict_c89(test_ice_agent)
+add_test(NAME test_ice_agent COMMAND test_ice_agent)
 
 add_executable(test_stun
     tests/test_stun.c

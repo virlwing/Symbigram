@@ -423,6 +423,12 @@ int ice_candidate_format(const ice_candidate *c, char *out, hal_size cap,
     return HAL_OK;
 }
 
+int ice_stun_is_message(const hal_u8 *data, hal_size len)
+{
+    return (data != NULL && len >= STUN_HEADER && data[0] < 4u
+            && get32(data + 4u) == STUN_COOKIE) ? 1 : 0;
+}
+
 int ice_stun_parse(const hal_u8 *msg, hal_size len, ice_stun_message *out)
 {
     hal_u16 type;

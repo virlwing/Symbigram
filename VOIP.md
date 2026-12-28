@@ -54,8 +54,9 @@ records what is actually in this tree.
   call crypto, DTLS-SRTP, SRTP, fixed-point Opus, jitter buffer, the simulated
   HAL, the tgcalls V2 JSON control-message codec, the stateful encrypted
   control channel, the V2 InitialSetup/Candidates/NegotiateChannels setup
-  controller, and ICE candidate/STUN Binding message codecs. It has a host test
-  suite but is not linked into either Symbigram target yet.
+  controller, ICE candidate/STUN Binding message codecs and a minimal
+  host-candidate ICE agent. It has a host test suite but is not linked into
+  either Symbigram target yet.
 
 The call protocol is audio-only: the video flag is zero in `requestCall` and
 `discardCall`. Advertised layers 65..92 are the tgcalls V2 range.
@@ -69,13 +70,14 @@ The call protocol is audio-only: the video flag is zero in `requestCall` and
   v0.180.0 fixtures.
 - The original Qt 4.7.4/QML GUI target still compiles and links.
 - `SymbigramS60.pro` compiles and links with the Qt 4.7.3 S60v5 GCCE kit.
-- The vendored C89 engine's host suite passes 10/10 tests / 348 checks, including
+- The vendored C89 engine's host suite passes 11/11 tests / 371 checks, including
   52 checks for tgcalls V2 InitialSetup, Candidates, MediaState and
   NegotiateChannels JSON, 43 for the stateful control channel (gotd-exact
   sequences/acks, chaining, replay and forged packets), 51 for the two-role
   call-setup controller (setup/candidates/negotiation, remote-offer-first path,
-  SSRC capture and ACK draining) and 32 for Pion-exact ICE STUN Binding
-  messages, HMAC/fingerprint verification and IPv4 candidate parsing.
+  SSRC capture and ACK draining), 32 for Pion-exact ICE STUN Binding messages,
+  HMAC/fingerprint verification and IPv4 candidate parsing, and 23 for two
+  host-candidate ICE agents completing checks/nomination over an in-memory link.
 - The self-signed `Symbigram_1.0.162.sis` installs on the EKA2L1 Nokia X6-00
   (RM-559, S60v5) and launches. The startup screen paints with the custom
   softkey bar and no native S60 panes.
