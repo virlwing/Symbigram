@@ -55,7 +55,8 @@ https://ovi.wunderwungiel.pl/item/708 (as of 17 October 2026 the version there i
   DTLS-SRTP, SRTP, fixed-point Opus, jitter buffer, tgcalls V2 JSON control
   messages, the stateful encrypted control channel, the V2 call-setup
   controller, ICE/STUN Binding messages and candidates, a minimal host-candidate
-  ICE agent, a simulated HAL and host tests. It is vendored for the media
+  ICE agent, a V2-to-ICE-to-DTLS integration test, a simulated HAL and host
+  tests. It is vendored for the media
   integration and is not linked into either application target yet.
 - `tools/symbigram-cli/` - console harness: crypto self test, QR dump, and a live session
   driven by commands from `sgm-cmd.txt`; the way the protocol was verified against Telegram.

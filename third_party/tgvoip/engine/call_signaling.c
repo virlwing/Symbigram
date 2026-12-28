@@ -613,6 +613,28 @@ int call_signal_parse(const char *json, hal_size len, call_signal_message *out)
     return HAL_OK;
 }
 
+int call_signal_fingerprint_sha256(const char *text, hal_u8 out[32])
+{
+    const char *p = text;
+    int n = 0;
+
+    if (text == NULL || out == NULL || text[0] == '\0') return HAL_ERR_INVAL;
+    while (*p != '\0') {
+        int hi = hex_digit(p[0]);
+        int lo = (p[0] != '\0' && p[1] != '\0') ? hex_digit(p[1]) : -1;
+        if (hi < 0 || lo < 0 || n >= 32) return HAL_ERR_INVAL;
+        out[n++] = (hal_u8)((hi << 4) | lo);
+        p += 2;
+        if (*p == ':') {
+            p++;
+            if (*p == '\0') return HAL_ERR_INVAL;
+        } else if (*p != '\0') {
+            return HAL_ERR_INVAL;
+        }
+    }
+    return n == 32 ? HAL_OK : HAL_ERR_INVAL;
+}
+
 /* ------------------------------------------------------------------------- */
 /* Builders                                                                  */
 /* ------------------------------------------------------------------------- */

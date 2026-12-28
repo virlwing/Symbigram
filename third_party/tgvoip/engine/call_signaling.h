@@ -138,6 +138,10 @@ int call_signal_build_negotiate(const char *exchange_id,
  */
 int call_signal_parse(const char *json, hal_size len, call_signal_message *out);
 
+/* Decode a colon-separated SHA-256 certificate fingerprint (tgcalls
+ * fingerprints field) into 32 bytes. */
+int call_signal_fingerprint_sha256(const char *text, hal_u8 out[32]);
+
 #ifdef __cplusplus
 }
 #endif
