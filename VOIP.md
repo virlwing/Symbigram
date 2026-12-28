@@ -50,6 +50,10 @@ records what is actually in this tree.
   - address-book import is disabled because the S60v5 `cntdb.h` is rejected by
     GCCE 4.4.1;
   - `RAllocator::Size()/MaxLength()` is guarded for S60v5.
+- `third_party/tgvoip/` - the C89 media-engine prototype is now vendored:
+  call crypto, DTLS-SRTP, SRTP, fixed-point Opus, jitter buffer, the simulated
+  HAL and the tgcalls V2 JSON control-message codec. It has a host test suite
+  but is not linked into either Symbigram target yet.
 
 The call protocol is audio-only: the video flag is zero in `requestCall` and
 `discardCall`. Advertised layers 65..92 are the tgcalls V2 range.
@@ -63,6 +67,9 @@ The call protocol is audio-only: the video flag is zero in `requestCall` and
   v0.180.0 fixtures.
 - The original Qt 4.7.4/QML GUI target still compiles and links.
 - `SymbigramS60.pro` compiles and links with the Qt 4.7.3 S60v5 GCCE kit.
+- The vendored C89 engine's host suite passes 7/7 tests / 222 checks, including
+  52 new checks for tgcalls V2 InitialSetup, Candidates, MediaState and
+  NegotiateChannels JSON.
 - The self-signed `Symbigram_1.0.162.sis` installs on the EKA2L1 Nokia X6-00
   (RM-559, S60v5) and launches. The startup screen paints with the custom
   softkey bar and no native S60 panes.

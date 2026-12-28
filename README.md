@@ -51,6 +51,10 @@ https://ovi.wunderwungiel.pl/item/708 (as of 17 October 2026 the version there i
 - `src/s60/` - the S60v5 Qt Widgets shell: tab/list UI, message and chat delegates,
   phone login, call screen and softkeys. It binds to the same `AppController` and
   models as the QML target.
+- `third_party/tgvoip/` - the strict-C89 media-engine prototype: call crypto,
+  DTLS-SRTP, SRTP, fixed-point Opus, jitter buffer, tgcalls V2 JSON control
+  messages, a simulated HAL and host tests. It is vendored for the media
+  integration and is not linked into either application target yet.
 - `tools/symbigram-cli/` - console harness: crypto self test, QR dump, and a live session
   driven by commands from `sgm-cmd.txt`; the way the protocol was verified against Telegram.
 
