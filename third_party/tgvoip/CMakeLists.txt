@@ -71,6 +71,7 @@ endfunction()
 add_library(tgvoip_engine STATIC
     engine/call_crypto.c
     engine/call_signaling.c
+    engine/call_control.c
     engine/dtls_srtp.c
     engine/srtp.c
 )
@@ -97,6 +98,15 @@ target_link_libraries(test_vectors PRIVATE tgvoip_engine tgvoip_hal_sim)
 tgvoip_strict_c89(test_vectors)
 add_test(NAME test_vectors
     COMMAND test_vectors "${CMAKE_CURRENT_SOURCE_DIR}/tests/vectors/golden.txt"
+)
+
+add_executable(test_control
+    tests/test_control.c
+)
+target_link_libraries(test_control PRIVATE tgvoip_engine tgvoip_hal_sim)
+tgvoip_strict_c89(test_control)
+add_test(NAME test_control
+    COMMAND test_control "${CMAKE_CURRENT_SOURCE_DIR}/tests/vectors/golden.txt"
 )
 
 add_executable(test_signaling

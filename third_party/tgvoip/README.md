@@ -48,7 +48,7 @@ libraries; their headers are isolated behind `engine/mbedtls_compat.h` and
 `engine/opus_compat.h`.
 
 A clean configure through FetchContent (no local source overrides) was built
-and all seven tests passed on macOS before this status was written.
+and all eight tests passed on macOS before this status was written.
 
 ## What is implemented
 
@@ -58,6 +58,7 @@ and all seven tests passed on macOS before this status was written.
 | Fake HAL | `hal_sim/hal_sim.c`, `.h` | In-memory UDP network, deterministic clock/RNG, 20 ms PCM rings, arena; TCP/TLS stubs return `HAL_ERR_UNSUPPORTED` |
 | tgcalls-V2 call crypto | `engine/call_crypto.c`, `.h` | DH, key fingerprint, AES-256-CTR signaling packets, message/ack body builders |
 | tgcalls-V2 JSON control messages | `engine/call_signaling.c`, `.h` | Byte-exact InitialSetup/Candidates/MediaState/NegotiateChannels against gotd, plus parser and edge cases; 52 checks |
+| stateful control channel | `engine/call_control.c`, `.h` | gotd-exact sequences/acks, chaining, replay window, message callbacks; 43 checks |
 | DTLS-SRTP handshake | `engine/dtls_srtp.c`, `.h` | mbedtls DTLS 1.2, mutual ECDSA P-256 certificates, SHA-256 fingerprint check, `use_srtp` Aes128CmHmacSha1_80, key export |
 | SRTP | `engine/srtp.c`, `.h` | RTP protection, auth, ROC/wrap, 64-packet replay window |
 | Opus | `engine/opus_codec.c`, `.h` | Mono 8/16 kHz, 20 ms, complexity 0, in-band FEC, no DTX, PLC |
@@ -71,6 +72,7 @@ Commands run from this directory:
 ```
 ./build/test_vectors tests/vectors/golden.txt
 ./build/test_signaling tests/vectors/signaling_golden.txt
+./build/test_control tests/vectors/golden.txt
 ./build/test_dtls tests/certs
 ./build/test_srtp tests/vectors/srtp_golden.txt
 ./build/test_opus
@@ -83,6 +85,7 @@ Observed output:
 ```
 PASS: 28 checks against tests/vectors/golden.txt
 PASS: 52 signaling checks against gotd fixtures and edge cases
+PASS: 43 stateful control-channel checks
 PASS: 42 DTLS-SRTP loopback checks
 PASS: 22 SRTP checks against tests/vectors/srtp_golden.txt
   8000 Hz: 100 frames, average 29.5 encoded bytes, decoded mean |x| 3687
@@ -93,7 +96,7 @@ PASS: 41 jitter-buffer checks
 PASS: 23 end-to-end media checks
 ```
 
-That is 222 harness assertions, all passing. CTest reports 7/7 tests passed.
+That is 265 harness assertions, all passing. CTest reports 8/8 tests passed.
 The counts are assertion counts, not code-coverage numbers.
 
 What the tests actually establish:
@@ -165,10 +168,9 @@ hidden behind the green tests.
    or a container.
 2. **No live Telegram signaling.** The harness stops at the call-specific
    crypto. It does not implement phone.requestCall/acceptCall/confirmCall or
-   sendSignalingData flows, a stateful EncryptedConnection (sequence numbers,
-   acks, retransmission, replay rejection) or the call FSM. The V2 JSON
-   parser/writer is now present and tested; the stateful channel still needs
-   to be bridged to it. DH group safe-prime validation is also not implemented yet; the
+   sendSignalingData flows or the call FSM. The V2 JSON parser/writer and a
+   stateful EncryptedConnection are now present and tested; the live call
+   controller still has to be bridged to them. DH group safe-prime validation is also not implemented yet; the
    C code checks the 2048-bit shape, generator range and peer-value range, while
    the reference fixtures use the RFC 3526 safe prime. Production must validate
    the server-supplied group as the official clients do.
