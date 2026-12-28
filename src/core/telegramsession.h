@@ -11,7 +11,9 @@
 #define TELEGRAMSESSION_H
 
 #include "authkeyhandshake.h"
+#include "callsignaling.h"
 #include "mtprotoclient.h"
+#include "phonecall.h"
 #include "secretchat.h"
 #include "srp.h"
 #include "tgapi.h"
@@ -183,6 +185,23 @@ public:
     void startSecretExpiry(int id, qint64 randomId);
     QByteArray secretKeyHash(int id) const;
 
+    // -- voice calls (1:1) --
+    /// The one call in progress, or null. Its state(), role(), peer id, key
+    /// fingerprint and connections are what the call screen displays.
+    bool callActive() const { return m_call != 0; }
+    const PhoneCall *call() const { return m_call; }
+    /// Starts a voice call to a known user. Waits for messages.getDhConfig first.
+    void startVoiceCall(const TgPeer &user);
+    /// Answers the incoming call currently in RequestedToMe.
+    void acceptVoiceCall();
+    /// Declines an incoming call with phoneCallDiscardReasonBusy.
+    void declineVoiceCall();
+    /// Ends the current call with phoneCallDiscardReasonHangup.
+    void endVoiceCall();
+    /// Sends one plaintext tgcalls V2 control payload on the established call.
+    /// The media layer will use this for InitialSetup/Candidates/NegotiateChannels.
+    bool sendCallSignalingData(const QByteArray &payload);
+
     // -- files --
     /// Fetches an attachment (a photo size, or a document with an empty sizeType) into
     /// targetPath; the job id identifies the downloadProgress/Finished/Failed signals.
@@ -261,6 +280,16 @@ signals:
     void secretMessageExpired(int id, qint64 randomId);
     void secretMessageSent(int id, qint64 randomId, int date);
     void secretMessageFailed(int id, qint64 randomId, const QString &error);
+    // voice calls
+    /// The call was created, changed handshake state, became established or ended.
+    void callStateChanged();
+    /// A phoneCallRequested arrived from userId (the call is now RequestedToMe).
+    void incomingCall(qint64 userId);
+    /// Encrypted signaling bytes from the peer for the established call; the media
+    /// layer will consume these (tgcalls V2 InitialSetup/Candidates/NegotiateChannels).
+    void callSignalingData(const QByteArray &data);
+    /// The call ended, with a human-readable reason (for the chat-screen notice).
+    void callEnded(const QString &reason);
 
 private slots:
     /// Remembers a clock correction a live session measured, so the next FakeTLS handshake
@@ -293,7 +322,8 @@ private:
         ArchivePeer, DeleteChat, MoveFolder,
         SendCode, SignIn, ResendCode, EditMessage, ForwardMessages, SearchPeers,
         GetForumTopics, GetReplies, ReadDiscussion, GetDiscussionMessage, BlockUser, SendReaction,
-        JoinChannel, CheckInvite, ImportInvite, LeaveChat
+        JoinChannel, CheckInvite, ImportInvite, LeaveChat,
+        RequestCall, AcceptCall, ConfirmCall, ReceivedCall, DiscardCall, SendCallSignalingData
     };
     struct Request
     {
@@ -370,6 +400,14 @@ private:
     void saveSecrets();
     QString secretFilePath() const;
     TgSecretChat lightSecret(const SecretChat *c) const;
+
+    // -- voice calls --
+    /// Applies one phoneCall* object (or the phone.PhoneCall wrapper's inner object).
+    void handlePhoneCall(const TlObject &call);
+    /// updatePhoneCall's phone_call (or an RPC wrapper). Absorbs the wrapper's users.
+    void handlePhoneCallWrapper(const TlObject &wrapper);
+    void discardCurrentCall(bool busy);
+    void clearCurrentCall(const QString &reason, bool tellUser);
 
     // -- files --
     struct Download
@@ -494,6 +532,17 @@ private:
     QHash<int, QList<TgSecretMsg> > m_secretHistory;  // secret messages, in memory only
     QHash<int, QSet<qint64> > m_secretSeen;          // random ids already delivered (redelivery dedup)
     QTimer *m_secretExpiryTimer;                     // sweeps self-destructing messages once a second
+
+    // voice call (one at a time)
+    PhoneCall *m_call;
+    CallSignaling *m_callSignaling;
+    TgPeer m_pendingCallPeer;             // outgoing call waiting for the DH config
+    bool m_callStartPending;
+    bool m_callAcceptPending;
+    // The user ended an outgoing call before phone.requestCall returned its id. The
+    // next phoneCallWaiting result for it gets discarded instead of being adopted.
+    bool m_callDiscardPending;
+    bool m_callDiscardBusy;
 };
 
 #endif // TELEGRAMSESSION_H

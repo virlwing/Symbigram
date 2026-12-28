@@ -19,7 +19,6 @@
 #include <QApplication>
 #include <QClipboard>
 #include <QDateTime>
-#include <QDeclarativeView>
 #include <QDesktopServices>
 #include <QDir>
 #include <QEvent>
@@ -30,6 +29,7 @@
 #include <QNetworkSession>
 #include <QPixmap>
 #include <QSet>
+#include <QWidget>
 
 #ifdef Q_OS_SYMBIAN
 #include <e32base.h>
@@ -133,8 +133,13 @@ AppController::AppController(QObject *parent)
     info.apiId = TG_API_ID;
     info.apiHash = QLatin1String(TG_API_HASH);
 #ifdef Q_OS_SYMBIAN
+#ifdef SGM_S60V5
+    info.deviceModel = QLatin1String("Nokia X6-00");
+    info.systemVersion = QLatin1String("Symbian S60 5th Edition");
+#else
     info.deviceModel = QLatin1String("Nokia Symbian (Symbigram)");
     info.systemVersion = QLatin1String("Symbian Belle");
+#endif
 #else
     info.deviceModel = QLatin1String("PC (Symbigram desktop)");
     info.systemVersion = QLatin1String("Windows");
@@ -195,6 +200,9 @@ AppController::AppController(QObject *parent)
     connect(m_session, SIGNAL(secretChatRequested(int,qint64)), this, SLOT(onSecretRequested(int,qint64)));
     connect(m_session, SIGNAL(secretChatReady(int)), this, SLOT(onSecretReady(int)));
     connect(m_session, SIGNAL(secretMessageReceived(int,qint64,QString,int,bool,int)), this, SLOT(onSecretMessage(int,qint64,QString,int,bool,int)));
+    connect(m_session, SIGNAL(callStateChanged()), this, SLOT(onCallChanged()));
+    connect(m_session, SIGNAL(incomingCall(qint64)), this, SLOT(onIncomingCall(qint64)));
+    connect(m_session, SIGNAL(callEnded(QString)), this, SLOT(onNotice(QString)));
     connect(m_session, SIGNAL(resolveFailed(QString)), this, SLOT(onResolveFailed(QString)));
     connect(m_session, SIGNAL(inviteChecked(TgInvite)), this, SLOT(onInviteChecked(TgInvite)));
     connect(m_session, SIGNAL(joined(TgPeer)), this, SLOT(onJoined(TgPeer)));
@@ -638,11 +646,15 @@ QString AppController::memoryInfo() const
     const TInt freeInHeap = User::Available(biggest);
     TInt allocated = 0;
     const TInt cells = User::AllocSize(allocated);
+#ifndef SGM_S60V5
     const TInt heapSize = User::Allocator().Size();
     const TInt heapMax = User::Allocator().MaxLength();
+#endif
 
     out << tr("Heap in use: %1 KB in %2 blocks").arg(allocated / 1024).arg(cells);
+#ifndef SGM_S60V5
     out << tr("Heap committed: %1 KB of %2 KB max").arg(heapSize / 1024).arg(heapMax / 1024);
+#endif
     // The pair that tells the two failures apart. A large "free" beside a small "largest block"
     // is fragmentation; both small means the ceiling above is simply in reach.
     out << tr("Free in heap: %1 KB, largest block %2 KB").arg(freeInHeap / 1024).arg(biggest / 1024);
@@ -1044,6 +1056,12 @@ void AppController::start()
     connect(m_netSession, SIGNAL(opened()), this, SLOT(onNetworkOpened()));
     connect(m_netSession, SIGNAL(error(QNetworkSession::SessionError)), this, SLOT(onNetworkError()));
     m_netSession->open();
+#ifdef SGM_S60V5
+    // Some S60v5 environments (notably the EKA2L1 simulator's connection monitor) accept
+    // open() but never deliver opened()/error().  Do not leave the UI on "Starting..." forever:
+    // continue after a bounded wait.  continueStart() is idempotent, so a late opened() is safe.
+    QTimer::singleShot(20000, this, SLOT(onReconnectTimer()));
+#endif
 }
 
 void AppController::onNetworkOpened()
@@ -1124,6 +1142,12 @@ void AppController::onSessionDisconnected(const QString &reason)
 
 void AppController::onReconnectTimer()
 {
+#ifdef SGM_S60V5
+    if (m_state == QLatin1String("starting")) {
+        continueStart();
+        return;
+    }
+#endif
     if (m_wantOnline && m_session->state() == TelegramSession::Disconnected) connectSession();
 }
 
@@ -1557,6 +1581,94 @@ void AppController::onSecretMessage(int id, qint64 randomId, const QString &text
     m_notifier->alert(who.isEmpty() ? tr("Secret chat") : who, text.isEmpty() ? tr("Encrypted message") : text,
                       popupMode() != 0, soundMode() != 0, vibrationMode() != 0);
     m_notifier->setPendingCount(m_notifier->pendingCount() + 1);
+}
+
+bool AppController::callActive() const
+{
+    return m_session->callActive();
+}
+
+bool AppController::callIncoming() const
+{
+    const PhoneCall *c = m_session->call();
+    return c && c->state() == PhoneCall::RequestedToMe;
+}
+
+bool AppController::callEstablished() const
+{
+    const PhoneCall *c = m_session->call();
+    return c && c->state() == PhoneCall::Established;
+}
+
+QString AppController::callState() const
+{
+    const PhoneCall *c = m_session->call();
+    if (!c) return QString();
+    switch (c->state()) {
+    case PhoneCall::Waiting: return QLatin1String("waiting");
+    case PhoneCall::RequestedToMe: return QLatin1String("incoming");
+    case PhoneCall::AcceptedByMe:
+    case PhoneCall::AcceptedByPeer: return QLatin1String("connecting");
+    case PhoneCall::Established: return QLatin1String("active");
+    default: return QString();
+    }
+}
+
+QString AppController::callPeerKey() const
+{
+    const PhoneCall *c = m_session->call();
+    if (!c) return QString();
+    return TgPeer(TgPeer::User, c->peerUserId()).key();
+}
+
+QString AppController::callPeerName() const
+{
+    const PhoneCall *c = m_session->call();
+    if (!c) return QString();
+    const QString name = m_session->peers().title(TgPeer(TgPeer::User, c->peerUserId()));
+    return name.isEmpty() ? tr("Unknown caller") : name;
+}
+
+int AppController::callDuration() const
+{
+    const PhoneCall *c = m_session->call();
+    if (!c || c->startDate() <= 0) return 0;
+    return qMax(0, int(QDateTime::currentDateTime().toTime_t()) - c->startDate());
+}
+
+void AppController::startVoiceCall(const QString &peerKey)
+{
+    TgPeer p = TgPeer::fromKey(peerKey);
+    if (p.kind != TgPeer::User) {
+        setNotice(tr("Voice calls are only available in one-to-one chats."));
+        return;
+    }
+    if (!p.accessHash) p = m_session->peers().withHash(p);
+    if (!p.accessHash) {
+        setNotice(tr("This person cannot be called yet."));
+        return;
+    }
+    m_session->startVoiceCall(p);
+}
+
+void AppController::acceptVoiceCall() { m_session->acceptVoiceCall(); }
+void AppController::declineVoiceCall() { m_session->declineVoiceCall(); }
+void AppController::endVoiceCall() { m_session->endVoiceCall(); }
+
+void AppController::onCallChanged()
+{
+    emit callChanged();
+}
+
+void AppController::onIncomingCall(qint64 userId)
+{
+    QString who = m_session->peers().userName(userId);
+    if (who.isEmpty()) who = tr("Someone");
+    setNotice(tr("%1 is calling...").arg(who));
+    if (!appInForeground() && notifications()) {
+        m_notifier->alert(tr("Incoming voice call"), who,
+                          popupMode() != 0, soundMode() != 0, vibrationMode() != 0);
+    }
 }
 
 void AppController::onResolveFailed(const QString &error)

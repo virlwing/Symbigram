@@ -172,6 +172,17 @@ public:
     static QByteArray inputUser(const TgPeer &user);
     // -- secret chats --
     static QByteArray getDhConfig(int version, int randomLength);
+    // -- phone calls (1:1 voice; media is handled outside the TL layer) --
+    /// phoneCallProtocol with UDP P2P + reflector allowed, layers 65..92 and the
+    /// library_versions list the V2 call protocol expects.
+    static QByteArray phoneCallProtocol();
+    static QByteArray phoneRequestCall(const TgPeer &user, int randomId, const QByteArray &gAHash);
+    static QByteArray phoneAcceptCall(qint64 callId, qint64 accessHash, const QByteArray &gB);
+    static QByteArray phoneConfirmCall(qint64 callId, qint64 accessHash, const QByteArray &gA, qint64 fingerprint);
+    static QByteArray phoneReceivedCall(qint64 callId, qint64 accessHash);
+    static QByteArray phoneDiscardCall(qint64 callId, qint64 accessHash, int duration,
+                                       quint32 reasonConstructor);
+    static QByteArray phoneSendSignalingData(qint64 callId, qint64 accessHash, const QByteArray &data);
     static QByteArray requestEncryption(const TgPeer &user, int randomId, const QByteArray &gA);
     static QByteArray acceptEncryption(int chatId, qint64 accessHash, const QByteArray &gB, qint64 fingerprint);
     static QByteArray sendEncrypted(int chatId, qint64 accessHash, qint64 randomId, const QByteArray &data);

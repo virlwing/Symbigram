@@ -80,6 +80,12 @@ Page {
                 onClicked: app.startSecretChat(chat.peerKey)
             }
             MenuItem {
+                text: qsTr("Voice call")
+                visible: !chat.isSecret && !chat.peerIsGroup && !chat.peerIsChannel && chat.peerKey != ""
+                enabled: app.connection == "online" && !app.callActive
+                onClicked: app.startVoiceCall(chat.peerKey)
+            }
+            MenuItem {
                 text: qsTr("Verify encryption key")
                 visible: chat.isSecret && chat.secretState == 2
                 onClicked: { verifyDialog.hex = chat.secretKeyHex(); verifyDialog.open() }

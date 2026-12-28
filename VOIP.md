@@ -1,0 +1,102 @@
+# Voice-call and S60v5 port status
+
+This tree is based on Symbigram upstream `ff60a9e` and adds call signaling plus a second,
+S60 5th Edition frontend for the Nokia X6-00. The C89 media-engine prototype kept alongside
+the development tree is **not part of this repository and is not linked**. This document
+records what is actually in this tree.
+
+## Implemented
+
+- `src/core/phonecall.h/.cpp` - one call's 2048-bit DH handshake, g_a/g_b,
+  SHA-256(g_a) commitment, 256-byte shared key, and the low-64-bit SHA-1 key
+  fingerprint in little-endian TL order. DH parameters come from the same
+  validated `messages.getDhConfig` answer the secret-chat code uses.
+- `src/core/tgapi.h/.cpp` - builders for `phone.requestCall`,
+  `phone.acceptCall`, `phone.confirmCall`, `phone.receivedCall`,
+  `phone.discardCall` and `phone.sendSignalingData`, plus
+  `phoneCallProtocol` with `flags = 3` (udp_p2p + udp_reflector),
+  layers 65..92 and library versions 9.0.0/8.0.0.
+- `src/core/telegramsession.*` - one-call state machine:
+  - outgoing `phoneCallWaiting`/`phoneCallAccepted`/final `phoneCall`;
+  - incoming `phoneCallRequested`, `receivedCall`, accept, decline;
+  - SHA-256 g_a check and fingerprint check on both ends;
+  - `updatePhoneCall` and `updatePhoneCallSignalingData`;
+  - discard reasons (hangup/busy), disconnect cleanup, delayed DH config;
+  - a cancel before `requestCall` returns its id remembered and discarded when
+    the waiting call arrives;
+  - `callStateChanged`, `incomingCall`, `callSignalingData`, `callEnded`.
+- `src/core/callsignaling.h/.cpp` - the tgcalls V2 EncryptedConnection channel:
+  sequenced message bodies (0x7f custom records), empty/ack records (0xfe,
+  0xff), the direction-dependent AES-256-CTR key/IV KDF, constant-time
+  `msg_key` verification and bounded replay memory. The session creates it
+  from the 256-byte call key once the fingerprint checks pass, decrypts and
+  acknowledges `updatePhoneCallSignalingData`, and exposes
+  `sendCallSignalingData(payload)` for the future media layer.
+- `src/app/appcontroller.*` - shared call properties and actions used by both
+  frontends, background incoming-call alert, and a bounded S60 startup fallback
+  for environments where Qt's Symbian network-session open never completes.
+- `qml/CallPage.qml`, `qml/ChatPage.qml`, `qml/main.qml` - the existing Belle
+  QML frontend's call page and menu entry.
+- `src/s60/*` and `SymbigramS60.pro` - the S60v5 Qt Widgets frontend:
+  - Discofi-style Chats / Calls / Settings tabs, flat list rows, chevrons and
+    a two-key softkey bar, light and dark themes;
+  - phone-number login, chat list, plain-text message history, send, join,
+    read marking, folders and secret-chat accept/discard through the same
+    `AppController` and models as the QML app;
+  - incoming/outgoing call screen with Answer, Decline and End call;
+  - no Qt Quick or QtDeclarative dependency.
+- S60v5-specific build guards:
+  - Pigler is disabled (the normal tone/vibration/global-query notifier remains);
+  - address-book import is disabled because the S60v5 `cntdb.h` is rejected by
+    GCCE 4.4.1;
+  - `RAllocator::Size()/MaxLength()` is guarded for S60v5.
+
+The call protocol is audio-only: the video flag is zero in `requestCall` and
+`discardCall`. Advertised layers 65..92 are the tgcalls V2 range.
+
+## Verified
+
+- `symbigram-cli selftest` passes: 177 checks, including 12 **phone calls**
+  checks (key agreement, commitment and fingerprint rejection,
+  incoming/outgoing states, protocol flags/layers and requestCall/confirmCall/
+  discardCall wire format) and 12 **call signaling** checks against gotd/td
+  v0.180.0 fixtures.
+- The original Qt 4.7.4/QML GUI target still compiles and links.
+- `SymbigramS60.pro` compiles and links with the Qt 4.7.3 S60v5 GCCE kit.
+- The self-signed `Symbigram_1.0.162.sis` installs on the EKA2L1 Nokia X6-00
+  (RM-559, S60v5) and launches. The startup screen paints with the custom
+  softkey bar and no native S60 panes.
+- EKA2L1 does not complete Qt's network-session open, so the app uses the
+  20-second S60 startup fallback there. When the phone login fields appear,
+  EKA2L1's patched S60 virtual-keyboard plugin (`avkonfep.dll`) raises an
+  access violation. Sign-in, the chat list, message view, settings and call
+  screen therefore remain untested in the emulator; this is an emulator
+  limitation rather than a result from a real X6.
+- No live Telegram sign-in or call was performed for this release: the tree
+  still contains dummy API credentials. The MTProto/call core is covered by
+  the CLI self-test above.
+
+## Not implemented yet
+
+1. **Media transport.** The prototype engine proves call crypto, DTLS-SRTP,
+   SRTP, fixed-point Opus and a jitter buffer, but it is not linked here.
+   ICE/STUN, ReflectorPort/TURN connectivity, the JSON signaling-body layer,
+   an RTP/RTCP call loop and the Symbian HAL are still absent.
+2. **Call audio I/O.** No microphone/earpiece routing, mute, AEC, proximity
+   handling, or interruption/background behavior. The S60 call screen says
+   explicitly that only call signaling is connected.
+3. **S60 UI feature coverage.** Message bodies are plain text with media
+   labels; attachments, rich text/links, emoji artwork and media playback are
+   not rendered. QR login is not exposed on S60; the app uses phone login.
+   Only a subset of settings/folder/chat actions is exposed.
+4. **On-phone validation.** The X6 build has not been signed in with a real
+   account or measured for 128 MB RAM / long-session stability.
+
+## Next sensible steps
+
+- Add the InitialSetup/Candidates/NegotiateChannels JSON layer and
+  ICE/ReflectorPort/media loop on top of `CallSignaling`, then a Symbian HAL
+  for audio and sockets.
+- Exercise the S60 frontend on a real X6 or an emulator with working S60v5
+  virtual-keyboard support, then measure memory against the 128 MB device.
+- Render attachments and rich message text in the S60 delegates.

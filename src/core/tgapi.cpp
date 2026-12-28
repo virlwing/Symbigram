@@ -765,6 +765,79 @@ QByteArray TgApi::getDhConfig(int version, int randomLength)
     return w.toByteArray();
 }
 
+namespace
+{
+    QByteArray inputPhoneCall(qint64 callId, qint64 accessHash)
+    {
+        TlWriter w(20);
+        w.writeConstructor(Tl::InputPhoneCall).writeLong(callId).writeLong(accessHash);
+        return w.toByteArray();
+    }
+}
+
+QByteArray TgApi::phoneCallProtocol()
+{
+    // flags.0 (udp_p2p) and flags.1 (udp_reflector). The schema generator drops the
+    // `true`-typed optional fields themselves but keeps the flags word, so the bits
+    // have to be set by hand. Layers 65..92 is what the tgcalls V2 protocol uses.
+    TlWriter w(64);
+    w.writeConstructor(Tl::PhoneCallProtocol).writeInt(3).writeInt(65).writeInt(92);
+    w.writeConstructor(Tl::Vector).writeInt(2).writeString(QString::fromLatin1("9.0.0"))
+         .writeString(QString::fromLatin1("8.0.0"));
+    return w.toByteArray();
+}
+
+QByteArray TgApi::phoneRequestCall(const TgPeer &user, int randomId, const QByteArray &gAHash)
+{
+    TlWriter w(160);
+    // flags = 0: audio-only (bit 0 would be video).
+    w.writeConstructor(Tl::PhoneRequestCall).writeInt(0).writeRaw(inputUser(user)).writeInt(randomId)
+         .writeBytes(gAHash).writeRaw(phoneCallProtocol());
+    return w.toByteArray();
+}
+
+QByteArray TgApi::phoneAcceptCall(qint64 callId, qint64 accessHash, const QByteArray &gB)
+{
+    TlWriter w(gB.size() + 96);
+    w.writeConstructor(Tl::PhoneAcceptCall).writeRaw(inputPhoneCall(callId, accessHash))
+         .writeBytes(gB).writeRaw(phoneCallProtocol());
+    return w.toByteArray();
+}
+
+QByteArray TgApi::phoneConfirmCall(qint64 callId, qint64 accessHash, const QByteArray &gA, qint64 fingerprint)
+{
+    TlWriter w(gA.size() + 96);
+    w.writeConstructor(Tl::PhoneConfirmCall).writeRaw(inputPhoneCall(callId, accessHash))
+         .writeBytes(gA).writeLong(fingerprint).writeRaw(phoneCallProtocol());
+    return w.toByteArray();
+}
+
+QByteArray TgApi::phoneReceivedCall(qint64 callId, qint64 accessHash)
+{
+    TlWriter w(24);
+    w.writeConstructor(Tl::PhoneReceivedCall).writeRaw(inputPhoneCall(callId, accessHash));
+    return w.toByteArray();
+}
+
+QByteArray TgApi::phoneDiscardCall(qint64 callId, qint64 accessHash, int duration,
+                                  quint32 reasonConstructor)
+{
+    TlWriter w(40);
+    // flags = 0 (bit 0 is video); always include reason and connection_id per the
+    // layer-228 declaration even though both are optional on newer layers.
+    w.writeConstructor(Tl::PhoneDiscardCall).writeInt(0).writeRaw(inputPhoneCall(callId, accessHash))
+         .writeInt(duration).writeConstructor(reasonConstructor).writeLong(qint64(0));
+    return w.toByteArray();
+}
+
+QByteArray TgApi::phoneSendSignalingData(qint64 callId, qint64 accessHash, const QByteArray &data)
+{
+    TlWriter w(data.size() + 40);
+    w.writeConstructor(Tl::PhoneSendSignalingData).writeRaw(inputPhoneCall(callId, accessHash))
+         .writeBytes(data);
+    return w.toByteArray();
+}
+
 QByteArray TgApi::requestEncryption(const TgPeer &user, int randomId, const QByteArray &gA)
 {
     TlWriter w(gA.size() + 32);

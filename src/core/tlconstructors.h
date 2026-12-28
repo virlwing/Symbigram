@@ -339,6 +339,31 @@ namespace Tl
     const quint32 DecryptedMessageActionTyping = 0xccb27641;
     const quint32 DecryptedMessageMediaEmpty = 0x089f5c4a;
 
+    // --- phone calls (1:1 voice, layer 228) ---
+    const quint32 InputPhoneCall = 0x1e36fded;
+    const quint32 PhoneCallProtocol = 0xfc878fc8;
+    const quint32 PhoneRequestCall = 0x42ff96ed;
+    const quint32 PhoneAcceptCall = 0x3bd2b4a0;
+    const quint32 PhoneConfirmCall = 0x2efe1722;
+    const quint32 PhoneReceivedCall = 0x17d54f61;
+    const quint32 PhoneDiscardCall = 0xb2cbc1c0;
+    const quint32 PhoneSendSignalingData = 0xff7a9383;
+    const quint32 PhonePhoneCall = 0xec82e140;
+    const quint32 PhoneCallEmpty = 0x5366c915;
+    const quint32 PhoneCallWaiting = 0xc5226f17;
+    const quint32 PhoneCallRequested = 0x14b0ed0c;
+    const quint32 PhoneCallAccepted = 0x3660c311;
+    const quint32 PhoneCall = 0x30535af5;
+    const quint32 PhoneCallDiscarded = 0x50ca4de1;
+    const quint32 PhoneConnection = 0x9cc123c7;
+    const quint32 PhoneConnectionWebrtc = 0x635fe375;
+    const quint32 PhoneCallDiscardReasonHangup = 0x57adc690;
+    const quint32 PhoneCallDiscardReasonBusy = 0xfaf7e8c9;
+    const quint32 PhoneCallDiscardReasonDisconnect = 0xe095c1a0;
+    const quint32 PhoneCallDiscardReasonMissed = 0x85e42301;
+    const quint32 UpdatePhoneCall = 0xab0f6b1e;
+    const quint32 UpdatePhoneCallSignalingData = 0x2661bf09;
+
     // --- phone-code login (harness only; the app stays QR-only) ---
     const quint32 AuthSendCode = 0xa677244f;
     const quint32 AuthSignIn = 0x8d52a951;

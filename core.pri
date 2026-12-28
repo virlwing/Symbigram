@@ -41,6 +41,8 @@ HEADERS += \
     $$PWD/src/core/srp.h \
     $$PWD/src/core/qrcode.h \
     $$PWD/src/core/secretchat.h \
+    $$PWD/src/core/phonecall.h \
+    $$PWD/src/core/callsignaling.h \
     $$PWD/src/core/secretapi.h \
     $$PWD/src/core/ogg.h \
     $$PWD/src/core/opusvoice.h \
@@ -72,6 +74,8 @@ SOURCES += \
     $$PWD/src/core/srp.cpp \
     $$PWD/src/core/qrcode.cpp \
     $$PWD/src/core/secretchat.cpp \
+    $$PWD/src/core/phonecall.cpp \
+    $$PWD/src/core/callsignaling.cpp \
     $$PWD/src/core/secretapi.cpp \
     $$PWD/src/core/ogg.cpp \
     $$PWD/src/core/opusvoice.cpp \

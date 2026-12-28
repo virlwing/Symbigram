@@ -13,6 +13,7 @@ PageStackWindow {
     showToolBar: true
     platformSoftwareInputPanelEnabled: true
     initialPage: startPage
+    property bool callPageOpen: false
 
     // Mirror the anchor-based layouts for a right-to-left language (main.cpp also sets the
     // application layout direction, which handles the components and text alignment). The flag
@@ -41,6 +42,7 @@ PageStackWindow {
     Component { id: loginPage; LoginPage {} }
     Component { id: chatsPage; ChatsPage {} }
     Component { id: chatPage; ChatPage {} }
+    Component { id: callPage; CallPage {} }
     Component { id: settingsPage; SettingsPage {} }
     Component { id: notificationsPage; NotificationsPage {} }
     Component { id: topicsPage; TopicsPage {} }
@@ -66,6 +68,9 @@ PageStackWindow {
             pageStack.clear()
             pageStack.push(loginPage)
         } else if (app.state == "ready") {
+            // A call owns the screen while it is up; a reconnect that keeps the
+            // account signed in must not tear the call page down.
+            if (app.callActive) return
             if (pageStack.depth == 0 || pageStack.currentPage != chatsPage) {
                 pageStack.clear()
                 pageStack.push(chatsPage)
@@ -130,6 +135,20 @@ PageStackWindow {
             if (app.state != "ready") return
             if (pageStack.currentPage != chatsPage && app.chat.peerKey != "") pageStack.pop()
             window.openChat(peerKey)
+        }
+        onCallChanged: {
+            if (app.callActive) {
+                if (!callPageOpen) {
+                    pageStack.push(callPage)
+                    callPageOpen = true
+                }
+            } else {
+                if (callPageOpen) {
+                    if (pageStack.currentPage && pageStack.currentPage.objectName == "callPage")
+                        pageStack.pop()
+                    callPageOpen = false
+                }
+            }
         }
     }
 

@@ -40,7 +40,9 @@ TelegramSession::TelegramSession(QObject *parent)
       m_codeNeeded(false), m_codeLength(0), m_selfId(0),
       m_archiveHasMore(false), m_archiveLoaded(false), m_dialogsHaveMore(false), m_dialogsLoading(false),
       m_differencePending(false), m_online(false), m_nextJobId(1),
-      m_dhG(0), m_dhVersion(0), m_dhReady(false)
+      m_dhG(0), m_dhVersion(0), m_dhReady(false),
+      m_call(0), m_callSignaling(0), m_callStartPending(false), m_callAcceptPending(false),
+      m_callDiscardPending(false), m_callDiscardBusy(false)
 {
     m_client = new MtprotoClient(this);
     connect(m_client, SIGNAL(connected()), this, SLOT(onConnected()));
@@ -65,6 +67,11 @@ TelegramSession::TelegramSession(QObject *parent)
 
 TelegramSession::~TelegramSession()
 {
+    m_callDiscardPending = false;
+    delete m_callSignaling;
+    m_callSignaling = 0;
+    delete m_call;
+    m_call = 0;
     if (m_srp) { m_srp->wait(); delete m_srp; }
     saveState();
 }
@@ -153,6 +160,8 @@ void TelegramSession::forgetSession(const QString &reason)
     m_qrPoll->stop();
     m_saveTimer->stop();
     m_client->close();
+    m_callDiscardPending = false;
+    clearCurrentCall(QString(), false);
     if (m_moved) { m_moved->deleteLater(); m_moved = 0; }
     m_requests.clear();
     failAllTransfers(tr("Signed out."));
@@ -298,6 +307,8 @@ void TelegramSession::onDisconnected(const QString &reason)
     m_dialogsLoading = false;
     m_differencePending = false;
     failAllTransfers(reason);
+    m_callDiscardPending = false;
+    clearCurrentCall(tr("Connection lost."), true);
     if (m_loggingOut) {
         // logOut's answer never came, or came as the connection closed: the local key
         // goes either way - the user asked to sign out.
@@ -1319,6 +1330,16 @@ void TelegramSession::onRpcResult(quint64 requestId, const QByteArray &result)
                 for (int i = 0; i < reqs.size(); ++i) requestSecretChat(reqs.at(i));
                 QList<int> accs = m_secretAcceptQueue; m_secretAcceptQueue.clear();
                 for (int i = 0; i < accs.size(); ++i) acceptSecretChat(accs.at(i));
+                if (m_callStartPending) {
+                    m_callStartPending = false;
+                    TgPeer peer = m_pendingCallPeer;
+                    m_pendingCallPeer = TgPeer();
+                    startVoiceCall(peer);
+                }
+                if (m_callAcceptPending) {
+                    m_callAcceptPending = false;
+                    if (m_call) acceptVoiceCall();
+                }
             }
             break;
         }
@@ -1669,6 +1690,19 @@ void TelegramSession::onRpcResult(quint64 requestId, const QByteArray &result)
         case UpdateStatus:
         case DeleteMessages:
             break;
+        case RequestCall:
+        case AcceptCall:
+        case ConfirmCall: {
+            // phone.PhoneCall: the inner phoneCall* is either an intermediate state
+            // (waiting/accepted) or the final phoneCall with the connections.
+            TlObject o = TlSchema::readObject(r);
+            handlePhoneCallWrapper(o);
+            break;
+        }
+        case ReceivedCall:
+        case DiscardCall:
+        case SendCallSignalingData:
+            break;   // Bool replies; the call state changed when the request was sent
         }
     } catch (const TlException &e) {
         emit log(QString::fromLatin1("result of request kind %1 unreadable: %2").arg(int(req.kind)).arg(e.message()));
@@ -1826,6 +1860,14 @@ void TelegramSession::onRpcError(quint64 requestId, int code, const QString &typ
     case GetDhConfig:
         m_secretRequestQueue.clear();
         m_secretAcceptQueue.clear();
+        if (m_callStartPending || m_callAcceptPending) {
+            const QString why = tr("Could not fetch the call encryption parameters: %1").arg(type);
+            m_callStartPending = false;
+            m_callAcceptPending = false;
+            m_pendingCallPeer = TgPeer();
+            if (m_call) clearCurrentCall(why, true);
+            else emit callEnded(why);
+        }
         break;
     case RequestEncryption:
         if (req.secret) delete req.secret;
@@ -1911,6 +1953,20 @@ void TelegramSession::onRpcError(quint64 requestId, int code, const QString &typ
         else
             emit notice(tr("Could not change the folder: %1").arg(type));
         loadFolders();      // re-sync the cached filters with the server after a rejected change
+        break;
+    case RequestCall:
+        m_callDiscardPending = false;
+        clearCurrentCall(tr("Could not start the call: %1").arg(type), true);
+        break;
+    case AcceptCall:
+        clearCurrentCall(tr("Could not answer the call: %1").arg(type), true);
+        break;
+    case ConfirmCall:
+        clearCurrentCall(tr("Call setup failed: %1").arg(type), true);
+        break;
+    case DiscardCall:
+    case ReceivedCall:
+    case SendCallSignalingData:
         break;
     }
 }
@@ -2140,6 +2196,37 @@ void TelegramSession::applyUpdate(const TlObject &u)
         break;
     case Tl::UpdateEncryptedMessagesRead:
     case Tl::UpdateEncryptedChatTyping:
+        break;
+    case Tl::UpdatePhoneCall:
+        handlePhoneCallWrapper(u.obj("phone_call"));
+        break;
+    case Tl::UpdatePhoneCallSignalingData:
+        if (!m_call || m_call->callId() != u.longOr("phone_call_id")) {
+            emit log(QString::fromLatin1("call: signaling data for another call (%1)")
+                     .arg(u.longOr("phone_call_id")));
+            break;
+        }
+        if (!m_callSignaling || !m_callSignaling->isReady()) {
+            emit log(QLatin1String("call: signaling data before the call key was ready"));
+            break;
+        }
+        {
+            bool ok = false;
+            const QList<QByteArray> messages = m_callSignaling->decryptMessages(u.bytes("data"), &ok);
+            if (!ok) {
+                emit log(QLatin1String("call: rejected a forged or replayed signaling packet"));
+                break;
+            }
+            // Acknowledge the requires-ack records before handing the payloads on.
+            const QList<quint32> acks = m_callSignaling->drainAcks();
+            if (!acks.isEmpty()) {
+                const QByteArray ackPacket = m_callSignaling->encryptAcks(acks);
+                if (!ackPacket.isEmpty())
+                    send(SendCallSignalingData, TgApi::phoneSendSignalingData(m_call->callId(),
+                                                                              m_call->accessHash(), ackPacket));
+            }
+            for (int i = 0; i < messages.size(); ++i) emit callSignalingData(messages.at(i));
+        }
         break;
     case Tl::UpdateChannelTooLong:
         // A channel this client cannot catch up incrementally; the list refresh shows the
@@ -2798,6 +2885,268 @@ void TelegramSession::handleEncryptedMessage(const TlObject &message, int date)
         saveSecrets();
     } catch (const TlException &e) {
         emit log(QLatin1String("secret: could not decrypt a message: ") + e.message());
+    }
+}
+
+// -- voice calls ---------------------------------------------------------------------------------------------
+
+void TelegramSession::startVoiceCall(const TgPeer &user)
+{
+    if (m_call) { emit notice(tr("A call is already in progress.")); return; }
+    if (m_state != Online) { emit notice(tr("Connect to Telegram before starting a call.")); return; }
+    if (user.kind != TgPeer::User || !user.accessHash) {
+        emit notice(tr("That chat cannot be called."));
+        return;
+    }
+    if (!m_dhReady) {
+        // The same messages.getDhConfig answer feeds secret chats and calls.
+        m_pendingCallPeer = user;
+        m_callStartPending = true;
+        ensureDhConfig();
+        return;
+    }
+
+    PhoneCall *c = new PhoneCall;
+    const QByteArray gA = c->startAsCaller(user.id, m_dhG, m_dhP);
+    if (gA.isEmpty()) {
+        delete c;
+        emit notice(tr("Could not set up the call encryption."));
+        return;
+    }
+    m_call = c;
+    const int randomId = int(Crypto::randomUInt64() & Q_UINT64_C(0x7fffffff));
+    send(RequestCall, TgApi::phoneRequestCall(user, randomId, c->gAHash()));
+    emit log(QString::fromLatin1("call: requesting a voice call to user %1").arg(user.id));
+    emit callStateChanged();
+}
+
+void TelegramSession::acceptVoiceCall()
+{
+    if (!m_call || m_call->state() != PhoneCall::RequestedToMe) return;
+    if (!m_dhReady) {
+        m_callAcceptPending = true;
+        ensureDhConfig();
+        return;
+    }
+    const QByteArray gB = m_call->acceptIncoming(m_dhG, m_dhP);
+    if (gB.isEmpty()) {
+        clearCurrentCall(tr("Could not answer the call."), true);
+        return;
+    }
+    send(AcceptCall, TgApi::phoneAcceptCall(m_call->callId(), m_call->accessHash(), gB));
+    emit log(QString::fromLatin1("call: accepted call %1").arg(m_call->callId()));
+    emit callStateChanged();
+}
+
+void TelegramSession::declineVoiceCall()
+{
+    if (!m_call || m_call->state() != PhoneCall::RequestedToMe) return;
+    discardCurrentCall(true);
+}
+
+void TelegramSession::endVoiceCall()
+{
+    if (!m_call) return;
+    discardCurrentCall(m_call->state() == PhoneCall::RequestedToMe);
+}
+
+bool TelegramSession::sendCallSignalingData(const QByteArray &payload)
+{
+    if (!m_call || !m_callSignaling || !m_callSignaling->isReady()) return false;
+    if (m_call->state() != PhoneCall::Established) return false;
+    const QByteArray packet = m_callSignaling->encryptMessage(payload);
+    if (packet.isEmpty()) return false;
+    send(SendCallSignalingData, TgApi::phoneSendSignalingData(m_call->callId(),
+                                                              m_call->accessHash(), packet));
+    return true;
+}
+
+void TelegramSession::discardCurrentCall(bool busy)
+{
+    if (!m_call) return;
+    const qint64 id = m_call->callId();
+    const qint64 hash = m_call->accessHash();
+    int duration = 0;
+    if (m_call->state() == PhoneCall::Established && m_call->startDate() > 0)
+        duration = qMax(0, unixNow() - m_call->startDate());
+    if (id) {
+        send(DiscardCall, TgApi::phoneDiscardCall(id, hash, duration,
+                                                  busy ? Tl::PhoneCallDiscardReasonBusy
+                                                       : Tl::PhoneCallDiscardReasonHangup));
+    } else {
+        // The requestCall answer with the id has not arrived yet. Remember the wish
+        // to hang up; handlePhoneCall() discards the waiting call when it shows up.
+        m_callDiscardPending = true;
+        m_callDiscardBusy = busy;
+    }
+    clearCurrentCall(busy ? tr("Call declined.") : tr("Call ended."), true);
+}
+
+void TelegramSession::clearCurrentCall(const QString &reason, bool tellUser)
+{
+    const bool had = m_call != 0 || m_callStartPending || m_callAcceptPending;
+    delete m_callSignaling;
+    m_callSignaling = 0;
+    delete m_call;
+    m_call = 0;
+    m_callStartPending = false;
+    m_callAcceptPending = false;
+    m_pendingCallPeer = TgPeer();
+    if (had) emit callStateChanged();
+    if (tellUser && !reason.isEmpty()) emit callEnded(reason);
+}
+
+void TelegramSession::handlePhoneCallWrapper(const TlObject &wrapper)
+{
+    if (wrapper.isNull()) return;
+    if (wrapper.ctor() == Tl::PhonePhoneCall) {
+        m_peers.absorb(wrapper);
+        handlePhoneCall(wrapper.obj("phone_call"));
+    } else {
+        handlePhoneCall(wrapper);
+    }
+}
+
+void TelegramSession::handlePhoneCall(const TlObject &o)
+{
+    if (o.isNull()) return;
+    const qint64 id = o.longOr("id");
+
+    if (o.ctor() == Tl::PhoneCallRequested) {
+        const QByteArray gAHash = o.bytes("g_a_hash");
+        const qint64 admin = o.longOr("admin_id");
+        const qint64 participant = o.longOr("participant_id");
+        if (m_call || m_callDiscardPending) {
+            if (m_call && m_call->callId() == id) return;          // duplicate delivery
+            // Already on a call: tell the new caller we are busy.
+            send(DiscardCall, TgApi::phoneDiscardCall(id, o.longOr("access_hash"), 0,
+                                                      Tl::PhoneCallDiscardReasonBusy));
+            if (m_call) emit notice(tr("Another call came in while you were busy."));
+            return;
+        }
+        if (gAHash.size() != 32 || id == 0) {
+            emit log(QLatin1String("call: ignoring a request with a malformed g_a_hash"));
+            return;
+        }
+        PhoneCall *c = new PhoneCall;
+        c->setIncomingRequest(id, o.longOr("access_hash"), o.intOr("date"),
+                              admin, participant, gAHash);
+        m_call = c;
+        // Tell the caller the request reached a device; answering waits for the user.
+        send(ReceivedCall, TgApi::phoneReceivedCall(id, c->accessHash()));
+        emit callStateChanged();
+        emit incomingCall(c->peerUserId());
+        emit log(QString::fromLatin1("call: incoming call %1 from user %2").arg(id).arg(c->peerUserId()));
+        return;
+    }
+
+    if (!m_call) {
+        if (m_callDiscardPending && id) {
+            // The id of a call the user cancelled before requestCall answered. Discard
+            // it now, unless the server has already torn it down.
+            if (o.ctor() == Tl::PhoneCallDiscarded || o.ctor() == Tl::PhoneCallEmpty) {
+                m_callDiscardPending = false;
+            } else if (o.ctor() == Tl::PhoneCallWaiting || o.ctor() == Tl::PhoneCallAccepted
+                       || o.ctor() == Tl::PhoneCall) {
+                send(DiscardCall, TgApi::phoneDiscardCall(id, o.longOr("access_hash"), 0,
+                                                          m_callDiscardBusy ? Tl::PhoneCallDiscardReasonBusy
+                                                                            : Tl::PhoneCallDiscardReasonHangup));
+                m_callDiscardPending = false;
+            }
+        }
+        return;
+    }
+    if (id && m_call->callId() && id != m_call->callId()) return;
+
+    switch (o.ctor()) {
+    case Tl::PhoneCallWaiting:
+        if (m_call->role() != PhoneCall::Caller) break;
+        if (m_call->state() != PhoneCall::Idle && m_call->state() != PhoneCall::Waiting) break;
+        m_call->applyWaiting(id, o.longOr("access_hash"), o.intOr("date"),
+                             o.longOr("admin_id"), o.longOr("participant_id"));
+        emit callStateChanged();
+        break;
+    case Tl::PhoneCallAccepted: {
+        if (m_call->role() != PhoneCall::Caller || m_call->state() != PhoneCall::Waiting) break;
+        m_call->applyWaiting(id, o.longOr("access_hash"), o.intOr("date"),
+                             o.longOr("admin_id"), o.longOr("participant_id"));
+        const QByteArray gB = o.bytes("g_b");
+        if (!m_call->completeAsCaller(gB, m_dhG, m_dhP)) {
+            emit log(QLatin1String("call: g_b did not produce the expected shared key"));
+            send(DiscardCall, TgApi::phoneDiscardCall(m_call->callId(), m_call->accessHash(), 0,
+                                                      Tl::PhoneCallDiscardReasonHangup));
+            clearCurrentCall(tr("Call setup failed: the encryption key did not match."), true);
+            break;
+        }
+        send(ConfirmCall, TgApi::phoneConfirmCall(m_call->callId(), m_call->accessHash(),
+                                                  m_call->gA(), m_call->keyFingerprint()));
+        emit log(QLatin1String("call: peer answered; confirmation sent"));
+        emit callStateChanged();
+        break;
+    }
+    case Tl::PhoneCall: {
+        if (m_call->state() == PhoneCall::Established) break;
+        if (m_call->state() != PhoneCall::AcceptedByMe && m_call->state() != PhoneCall::AcceptedByPeer) {
+            emit log(QLatin1String("call: final phoneCall in an unexpected state, ignoring"));
+            break;
+        }
+        QList<TgCallConnection> conns;
+        const QVariantList list = o.vec("connections");
+        for (int i = 0; i < list.size(); ++i) {
+            const TlObject co = TlSchema::toObject(list.at(i));
+            TgCallConnection c;
+            c.id = co.longOr("id");
+            c.ip = co.str("ip");
+            c.ipv6 = co.str("ipv6");
+            c.port = co.intOr("port");
+            if (co.ctor() == Tl::PhoneConnectionWebrtc) {
+                c.kind = TgCallConnection::WebRtc;
+                c.turn = co.flag("flags", 0);
+                c.stun = co.flag("flags", 1);
+                c.username = co.str("username");
+                c.password = co.str("password");
+            } else {
+                c.kind = TgCallConnection::Legacy;
+                c.peerTag = co.bytes("peer_tag");
+            }
+            conns.append(c);
+        }
+        const QByteArray publicValue = o.bytes("g_a_or_b");
+        if (!m_call->finishEstablished(publicValue, m_dhG, m_dhP, o.longOr("key_fingerprint"),
+                                       conns, o.intOr("start_date"))) {
+            emit log(QLatin1String("call: key fingerprints mismatch"));
+            send(DiscardCall, TgApi::phoneDiscardCall(m_call->callId(), m_call->accessHash(), 0,
+                                                      Tl::PhoneCallDiscardReasonHangup));
+            clearCurrentCall(tr("Call setup failed: the encryption key did not match."), true);
+            break;
+        }
+        // The handshake is done: every further signaling exchange is encrypted
+        // with the same 256-byte key (tgcalls V2 EncryptedConnection).
+        delete m_callSignaling;
+        m_callSignaling = new CallSignaling;
+        m_callSignaling->init(m_call->key(), m_call->role() == PhoneCall::Caller);
+        emit log(QString::fromLatin1("call: established with %1 connection(s)").arg(conns.size()));
+        emit callStateChanged();
+        break;
+    }
+    case Tl::PhoneCallDiscarded: {
+        QString why = tr("Call ended.");
+        if (o.has("reason")) {
+            switch (o.obj("reason").ctor()) {
+            case Tl::PhoneCallDiscardReasonBusy: why = tr("Call declined."); break;
+            case Tl::PhoneCallDiscardReasonMissed: why = tr("Missed call."); break;
+            case Tl::PhoneCallDiscardReasonDisconnect: why = tr("Call disconnected."); break;
+            default: break;
+            }
+        }
+        clearCurrentCall(why, true);
+        break;
+    }
+    case Tl::PhoneCallEmpty:
+        clearCurrentCall(tr("Call ended."), true);
+        break;
+    default:
+        break;
     }
 }
 

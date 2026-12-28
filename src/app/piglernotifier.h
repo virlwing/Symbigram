@@ -43,7 +43,7 @@ private:
     bool m_available;
     QHash<QString, int> m_ids;    // peerKey -> Pigler notification id
     QHash<int, QString> m_keys;   // Pigler notification id -> peerKey
-#ifdef Q_OS_SYMBIAN
+#if defined(Q_OS_SYMBIAN) && !defined(SGM_S60V5)
     void applyIcon(int id);       // sets the Symbigram tray icon on a notification
     QPiglerAPI *m_api;
     bool m_iconTried;             // load the icon from resources once

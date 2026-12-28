@@ -26,7 +26,7 @@ class QNetworkConfigurationManager;
 class VoiceRecorder;
 class QNetworkSession;
 class QTimer;
-class QDeclarativeView;
+class QWidget;
 struct TgMessage;
 struct TgInvite;
 struct TgPeer;
@@ -89,6 +89,14 @@ class AppController : public QObject
     Q_PROPERTY(QString notice READ notice NOTIFY noticeChanged)
     Q_PROPERTY(QString cacheSize READ cacheSize NOTIFY cacheChanged)
     Q_PROPERTY(bool recording READ recording NOTIFY recordingChanged)
+    /// 1:1 voice call state: true while one is in progress, callState one of
+    /// "waiting", "incoming", "connecting" or "active".
+    Q_PROPERTY(bool callActive READ callActive NOTIFY callChanged)
+    Q_PROPERTY(bool callIncoming READ callIncoming NOTIFY callChanged)
+    Q_PROPERTY(bool callEstablished READ callEstablished NOTIFY callChanged)
+    Q_PROPERTY(QString callState READ callState NOTIFY callChanged)
+    Q_PROPERTY(QString callPeerName READ callPeerName NOTIFY callChanged)
+    Q_PROPERTY(QString callPeerKey READ callPeerKey NOTIFY callChanged)
     /// Desktop testing: true when SGM_SHOT_DIR is set; main.qml then walks the pages.
     Q_PROPERTY(bool autotest READ autotest CONSTANT)
     Q_PROPERTY(QString autotestPeer READ autotestPeer CONSTANT)
@@ -99,7 +107,7 @@ public:
     explicit AppController(QObject *parent = 0);
     ~AppController();
 
-    void setView(QDeclarativeView *view) { m_view = view; }
+    void setView(QWidget *view) { m_view = view; }
 
     QString state() const { return m_state; }
     QString connection() const;
@@ -277,6 +285,19 @@ public slots:
     Q_INVOKABLE int recordingMs() const;
     /// Starts an end-to-end secret chat with the person of an existing 1:1 chat.
     void startSecretChat(const QString &peerKey);
+    /// 1:1 voice calls. The audio transport is not wired in yet; these drive the
+    /// MTProto handshake and the call screen.
+    bool callActive() const;
+    bool callIncoming() const;
+    bool callEstablished() const;
+    QString callState() const;
+    QString callPeerName() const;
+    QString callPeerKey() const;
+    Q_INVOKABLE int callDuration() const;
+    Q_INVOKABLE void startVoiceCall(const QString &peerKey);
+    Q_INVOKABLE void acceptVoiceCall();
+    Q_INVOKABLE void declineVoiceCall();
+    Q_INVOKABLE void endVoiceCall();
     /// Opens a native folder picker so the user can choose any download folder.
     void chooseDownloadFolder();
     /// Store the proxy settings, apply them, and reconnect so they take effect. `kind` is
@@ -314,6 +335,7 @@ signals:
     void cacheChanged();
     void openChatRequested(const QString &peerKey);   // a status-bar notification was tapped
     void recordingChanged();
+    void callChanged();
     /// A chat was found by findPeer; the list page opens it.
     void peerFound(const QString &peerKey);
     /// A private invite link was tapped or typed and checked: what it points at, for the
@@ -350,6 +372,8 @@ private slots:
     void onSecretRequested(int id, qint64 adminId);
     void onSecretReady(int id);
     void onSecretMessage(int id, qint64 randomId, const QString &text, int date, bool out, int ttl);
+    void onCallChanged();
+    void onIncomingCall(qint64 userId);
 
 private:
     void setState(const QString &s);
@@ -392,7 +416,7 @@ private:
     QNetworkConfigurationManager *m_netMgr;
     QNetworkSession *m_netSession;
     QTimer *m_reconnect;
-    QDeclarativeView *m_view;
+    QWidget *m_view;
     QVariantList m_peerSearchResults;   // forward-picker: local chats + server people
     QString m_peerSearchQuery;          // the query the current results are for (drops stale replies)
     int m_linkMsgId;                    // message a pending t.me link resolve should jump to

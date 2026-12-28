@@ -6,7 +6,7 @@
 #include <QStringList>
 #include <QVector>
 
-#ifdef Q_OS_SYMBIAN
+#if defined(Q_OS_SYMBIAN) && !defined(SGM_S60V5)
 #include <cntdb.h>
 #include <cntitem.h>
 #include <cntfield.h>
@@ -189,7 +189,7 @@ bool PhoneBook::addContact(const QString &firstName, const QString &lastName,
         return false;
     }
 
-#ifdef Q_OS_SYMBIAN
+#if defined(Q_OS_SYMBIAN) && !defined(SGM_S60V5)
     CContactDatabase *db = 0;
     TRAPD(openErr, db = CContactDatabase::OpenL());
     if (openErr != KErrNone || !db) {
@@ -213,7 +213,7 @@ bool PhoneBook::addContact(const QString &firstName, const QString &lastName,
 #endif
 }
 
-#ifdef Q_OS_SYMBIAN
+#if defined(Q_OS_SYMBIAN) && !defined(SGM_S60V5)
 
 void PhoneBook::addContactL(void *dbPtr, const QString &firstName, const QString &lastName,
                             const QString &phone, const QString &url)

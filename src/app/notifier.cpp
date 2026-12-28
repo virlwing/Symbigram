@@ -7,9 +7,13 @@
 #include <QWidget>
 
 #ifdef Q_OS_SYMBIAN
+#if QT_VERSION >= 0x040704
+// CAknDiscreetPopup and the status-bar envelope indicator are Symbian^3/Belle
+// APIs; the S60 5th Edition Qt 4.7.3 SDK does not ship their headers.
 #include <akndiscreetpopup.h>
-#include <AknGlobalConfirmationQuery.h>
 #include <AknSmallIndicator.h>
+#endif
+#include <AknGlobalConfirmationQuery.h>
 #include <apgtask.h>
 #include <avkon.hrh>
 #include <avkon.rsg>
@@ -89,6 +93,7 @@ namespace
         HBufC *iPrompt;
     };
 
+#if QT_VERSION >= 0x040704
     void showPopupL(const QString &title, const QString &text, bool withTone)
     {
         // Long popup with the lights on and (optionally) the confirmation tone; tapping it
@@ -98,6 +103,7 @@ namespace
         CAknDiscreetPopup::ShowGlobalPopupL(ptr(title), ptr(text), KAknsIIDNone, KNullDesC, 0, 0,
             flags, 0, NULL, TUid::Uid(SGM_UID3));
     }
+#endif
 
     // The discreet popup's confirmation tone has no volume control (it is a system sound), which
     // is why it is so quiet. For the louder levels we play our own tone through
@@ -160,13 +166,15 @@ namespace
     }
 
     // The "new message" envelope in the status bar - the small indicator the messaging
-    // application lights up.
+    // application lights up. Symbian^3/Belle only.
+#if QT_VERSION >= 0x040704
     void setEnvelopeL(bool on)
     {
         CAknSmallIndicator *ind = CAknSmallIndicator::NewLC(TUid::Uid(EAknIndicatorEnvelope));
         ind->SetIndicatorStateL(on ? EAknIndicatorStateOn : EAknIndicatorStateOff);
         CleanupStack::PopAndDestroy(ind);
     }
+#endif
 }
 #endif
 
@@ -212,12 +220,18 @@ void Notifier::alert(const QString &title, const QString &text, bool showPopup, 
     // and any level whose tone player failed to start - falls back to the popup's built-in tone.
     ToneBeep *beep = static_cast<ToneBeep *>(m_tone);
     const bool ownTone = playSound && m_soundLevel > 0 && beep && beep->Ready();
+#if QT_VERSION >= 0x040704
     if (showPopup) {
         QString t = title;
         QString b = text.simplified();
         if (b.size() > 120) b = b.left(117) + QLatin1String("...");
         TRAP_IGNORE(showPopupL(t, b, playSound && !ownTone));
     }
+#else
+    Q_UNUSED(title);
+    Q_UNUSED(text);
+    Q_UNUSED(showPopup);
+#endif
     if (ownTone) beep->Play(m_soundLevel);
     if (vibrate) TRAP_IGNORE(vibrateL(m_vibra, m_vibrateMs));
 #else
@@ -266,8 +280,10 @@ void Notifier::showPending()
             q->Cancel();
         }
     }
+#if QT_VERSION >= 0x040704
     TRAPD(err, setEnvelopeL(count > 0));
     if (err != KErrNone) qWarning() << "envelope indicator failed:" << err;
+#endif
     m_popQuery = false;
 #else
     qDebug() << "NOTIFICATION" << pendingText(count) << (m_popQuery ? "(query)" : "");

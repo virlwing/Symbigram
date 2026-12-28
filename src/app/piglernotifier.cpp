@@ -2,13 +2,13 @@
 // Copyright (C) 2026 - GPL-3.0-or-later, see LICENSE.
 #include "piglernotifier.h"
 
-#ifdef Q_OS_SYMBIAN
+#if defined(Q_OS_SYMBIAN) && !defined(SGM_S60V5)
 #include "QPiglerAPI.h"
 #endif
 
 PiglerNotifier::PiglerNotifier(QObject *parent)
     : QObject(parent), m_available(false)
-#ifdef Q_OS_SYMBIAN
+#if defined(Q_OS_SYMBIAN) && !defined(SGM_S60V5)
     , m_api(0), m_iconTried(false)
 #endif
 {
@@ -16,7 +16,7 @@ PiglerNotifier::PiglerNotifier(QObject *parent)
 
 PiglerNotifier::~PiglerNotifier()
 {
-#ifdef Q_OS_SYMBIAN
+#if defined(Q_OS_SYMBIAN) && !defined(SGM_S60V5)
     if (m_api) {
         m_api->removeAllNotifications();
         m_api->close();
@@ -28,7 +28,7 @@ PiglerNotifier::~PiglerNotifier()
 
 bool PiglerNotifier::init(const QString &appName, int appUid)
 {
-#ifdef Q_OS_SYMBIAN
+#if defined(Q_OS_SYMBIAN) && !defined(SGM_S60V5)
     if (m_api) return m_available;
     m_api = new QPiglerAPI(this);
     if (appUid) m_api->setAppId(appUid);   // so a tap can relaunch us if we are closed
@@ -46,7 +46,7 @@ bool PiglerNotifier::init(const QString &appName, int appUid)
 #endif
 }
 
-#ifdef Q_OS_SYMBIAN
+#if defined(Q_OS_SYMBIAN) && !defined(SGM_S60V5)
 void PiglerNotifier::applyIcon(int id)
 {
     // Give the tray notification the Symbigram icon (a paper plane) rather than Pigler's default
@@ -66,7 +66,7 @@ void PiglerNotifier::applyIcon(int id)
 
 void PiglerNotifier::showMessage(const QString &peerKey, const QString &title, const QString &text)
 {
-#ifdef Q_OS_SYMBIAN
+#if defined(Q_OS_SYMBIAN) && !defined(SGM_S60V5)
     if (!m_available || !m_api) return;
     if (m_ids.contains(peerKey)) {                 // one entry per chat: update it in place
         int id = m_ids.value(peerKey);
@@ -88,7 +88,7 @@ void PiglerNotifier::showMessage(const QString &peerKey, const QString &title, c
 
 void PiglerNotifier::clear(const QString &peerKey)
 {
-#ifdef Q_OS_SYMBIAN
+#if defined(Q_OS_SYMBIAN) && !defined(SGM_S60V5)
     if (!m_available || !m_api || !m_ids.contains(peerKey)) return;
     int id = m_ids.take(peerKey);
     m_keys.remove(id);
@@ -100,7 +100,7 @@ void PiglerNotifier::clear(const QString &peerKey)
 
 void PiglerNotifier::clearAll()
 {
-#ifdef Q_OS_SYMBIAN
+#if defined(Q_OS_SYMBIAN) && !defined(SGM_S60V5)
     if (m_available && m_api) m_api->removeAllNotifications();
 #endif
     m_ids.clear();

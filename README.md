@@ -4,6 +4,17 @@ A Telegram client for Symbian S^3 / Anna / Belle, ported from
 [Lumigram](../../Lumigram) / [LumigramPlus](../../LumigramPlus) for Windows Phone 8.1.
 Qt 4.7.4 / Qt Quick 1.1, the same shell as JasmineKICQ, SimpleVKM-Symbian and SimpleOKM-Symbian.
 
+There is also a separate **Nokia X6-00 / S60 5th Edition** target in
+`SymbigramS60.pro`. It uses the same Telegram core but a lightweight
+Discofi-style Qt Widgets frontend, so it builds for the S60v5 Qt 4.7.3 kit
+without Qt Quick. The X6 target provides phone-number sign-in,
+chats, messages, settings and incoming/outgoing call controls; call audio is
+not wired yet.
+
+The S60v5 frontend's visual language is inspired by
+[Discofi](https://github.com/gtrxAC/Discofi) by gtrxAC (MIT); it is a Qt Widgets
+implementation, not a port of Discofi's J2ME code.
+
 It speaks MTProto 2.0 straight to Telegram's datacenters - no bridge, no proxy, no server of
 its own. The authorisation key is generated on the phone by Diffie-Hellman and never leaves it.
 
@@ -37,6 +48,9 @@ https://ovi.wunderwungiel.pl/item/708 (as of 17 October 2026 the version there i
 - `src/app/` - `AppController` (network session, reconnection, settings, notifications),
   `ChatsModel`, `MessagesModel`, `Notifier`, `QrImageProvider`.
 - `qml/` - Login (QR / password), Chats, Chat, Settings, About pages.
+- `src/s60/` - the S60v5 Qt Widgets shell: tab/list UI, message and chat delegates,
+  phone login, call screen and softkeys. It binds to the same `AppController` and
+  models as the QML target.
 - `tools/symbigram-cli/` - console harness: crypto self test, QR dump, and a live session
   driven by commands from `sgm-cmd.txt`; the way the protocol was verified against Telegram.
 
@@ -49,6 +63,19 @@ from https://my.telegram.org. qmake turns it into `src/core/tgcredentials.h` (bo
 
 Phone: `build-symbian.cmd` (bumps the patch version, builds ARMv5 release, packages
 `Symbigram_<ver>.sis` for Belle and `Symbigram_installer_<ver>.sis` for Anna/S^3).
+
+S60 5th Edition / Nokia X6-00: use a Qt 4.7.3 S60v5 kit with
+`SymbigramS60.pro`, for example:
+
+    qmake SymbigramS60.pro -spec symbian-abld CONFIG+=release
+    bldmake bldfiles
+    ABLD.BAT build gcce urel
+
+The resulting SIS depends on Qt 4.7.3 for S60v5; it does not bundle the Qt
+runtime. The build kit's S60v5 base may need `aknnotify.lib` copied from a newer
+Symbian base (the library is present on the phone). The shipped S60 target does
+not compile Pigler, Qt Quick or the QtDeclarative module, and address-book import
+is disabled because the S60v5 `cntdb.h` is rejected by GCCE 4.4.1.
 
 Desktop (Qt 4.7.4 MinGW from the Qt SDK, which ships the Symbian components):
 

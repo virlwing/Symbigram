@@ -22,6 +22,7 @@
 #include "mtprototransport.h"
 #include "crypto.h"
 #include "bigint.h"
+#include "callsignaling.h"
 #include "dh.h"
 #include "faketls.h"
 #include "inflate.h"
@@ -421,6 +422,155 @@ static int selfTest()
         check(SecretApi::read(SecretApi::notifyLayer(1, 73)).kind == SecretContent::NotifyLayer
               && SecretApi::read(SecretApi::notifyLayer(1, 73)).layer == 73, "notifyLayer service message");
         Q_UNUSED(c4);
+    }
+
+    say(QLatin1String("phone calls"));
+    {
+        // The same 2048-bit prime and g = 3 as above. Caller A commits to SHA256(g_a),
+        // callee B answers with g_b, A confirms with the key fingerprint, then B sees
+        // g_a in the final phoneCall and the two derived keys must match.
+        const QByteArray p = hex(
+            "c71caeb9c6b1c9048e6c522f70f13f73980d40238e3e21c14934d037563d930f48198a0aa7c14058229493d22530f4dbfa336f6e0ac925139543aed44cce7c37"
+            "20fd51f69458705ac68cd4fe6b6b13abdc9746512969328454f18faf8c595f642477fe96bb2a941d5bcd1d4ac8cc49880708fa9b378e3c4f3a9060bee67cf9a4"
+            "a4a695811051907e162753b56b0f6b410dba74d8a84b2a14b3144e0ef1284754fd17ed950d5965b4b9dd46582db1178d169c6bc465b0d6ff9ca3928fef5b9ae4"
+            "e418fc15e83ebea0f87fa9ff5eed70050ded2849f47bf959d956850ce929851f0d8115f635b105ee2e4e15d04b2454bf6f4fadf034b10403119cd8e3b92fcc5b");
+        const int g = 3;
+        PhoneCall caller, callee;
+        const QByteArray gA = caller.startAsCaller(2000, g, p);
+        check(gA.size() == 256 && caller.gAHash() == Crypto::sha256(gA)
+              && caller.state() == PhoneCall::Waiting, "caller g_a and SHA256 commitment");
+        callee.setIncomingRequest(7, 99, 123, 1000, 2000, caller.gAHash());
+        check(callee.state() == PhoneCall::RequestedToMe && callee.peerUserId() == 1000,
+              "incoming call stores the caller and the commitment");
+        const QByteArray gB = callee.acceptIncoming(g, p);
+        check(gB.size() == 256 && callee.state() == PhoneCall::AcceptedByMe, "callee g_b");
+        caller.applyWaiting(7, 99, 123, 1000, 2000);
+        check(caller.completeAsCaller(gB, g, p) && caller.state() == PhoneCall::AcceptedByPeer,
+              "caller derives the key from g_b");
+        TgCallConnection conn;
+        conn.kind = TgCallConnection::Legacy;
+        conn.id = 1;
+        conn.ip = QLatin1String("149.154.167.51");
+        conn.port = 3000;
+        conn.peerTag = QByteArray(16, '\x5a');
+        QList<TgCallConnection> conns;
+        conns.append(conn);
+        check(callee.finishEstablished(gA, g, p, caller.keyFingerprint(), conns, 5000)
+              && callee.key() == caller.key() && callee.keyFingerprint() == caller.keyFingerprint()
+              && callee.connections().size() == 1 && callee.startDate() == 5000,
+              "callee verifies g_a, fingerprint and both keys agree");
+        check(caller.finishEstablished(gA, g, p, caller.keyFingerprint(), conns, 5000)
+              && caller.state() == PhoneCall::Established, "caller finishes on its own g_a");
+
+        // A tampered fingerprint must not become Established, and the callee must reject a
+        // g_a that does not match the commitment.
+        PhoneCall caller2, callee2;
+        const QByteArray gA2 = caller2.startAsCaller(2000, g, p);
+        callee2.setIncomingRequest(8, 100, 123, 1000, 2000, caller2.gAHash());
+        const QByteArray gB2 = callee2.acceptIncoming(g, p);
+        caller2.completeAsCaller(gB2, g, p);
+        check(!callee2.finishEstablished(gA2, g, p, caller2.keyFingerprint() ^ qint64(1), conns, 0)
+              && callee2.state() == PhoneCall::Discarded, "wrong key fingerprint is rejected");
+        PhoneCall caller3, callee3;
+        const QByteArray gA3 = caller3.startAsCaller(2000, g, p);
+        callee3.setIncomingRequest(9, 101, 123, 1000, 2000, QByteArray(32, '\x00'));
+        const QByteArray gB3 = callee3.acceptIncoming(g, p);
+        caller3.completeAsCaller(gB3, g, p);
+        check(!callee3.finishEstablished(gA3, g, p, caller3.keyFingerprint(), conns, 0),
+              "g_a not matching the commitment is rejected");
+
+        // The TL encodings the session sends. The protocol flags bits are hand-written
+        // because the schema generator omits the optional `true` fields.
+        TlReader protoReader(TgApi::phoneCallProtocol());
+        TlObject proto = TlSchema::readObject(protoReader);
+        check(proto.ctor() == Tl::PhoneCallProtocol && proto.intOr("flags") == 3
+              && proto.intOr("min_layer") == 65 && proto.intOr("max_layer") == 92
+              && proto.vec("library_versions").size() == 2, "phoneCallProtocol flags, layers and libraries");
+
+        TgPeer user(TgPeer::User, 2000);
+        user.accessHash = 123456789;
+        TlReader reqReader(TgApi::phoneRequestCall(user, 42, caller.gAHash()));
+        TlObject req = TlSchema::readObject(reqReader);
+        check(req.ctor() == Tl::PhoneRequestCall && req.intOr("flags") == 0
+              && req.intOr("random_id") == 42 && req.bytes("g_a_hash") == caller.gAHash()
+              && req.obj("user_id").ctor() == Tl::InputUser
+              && req.obj("user_id").longOr("user_id") == 2000
+              && req.obj("protocol").ctor() == Tl::PhoneCallProtocol,
+              "phone.requestCall audio-only request");
+
+        TlReader discardReader(TgApi::phoneDiscardCall(7, 99, 12, Tl::PhoneCallDiscardReasonBusy));
+        TlObject discard = TlSchema::readObject(discardReader);
+        check(discard.ctor() == Tl::PhoneDiscardCall && discard.intOr("flags") == 0
+              && discard.longOr("duration") == 12 && discard.longOr("connection_id") == 0
+              && discard.obj("reason").ctor() == Tl::PhoneCallDiscardReasonBusy
+              && discard.obj("peer").longOr("id") == 7 && discard.obj("peer").longOr("access_hash") == 99,
+              "phone.discardCall carries duration and busy reason");
+
+        TlReader confirmReader(TgApi::phoneConfirmCall(7, 99, caller.gA(), caller.keyFingerprint()));
+        TlObject confirm = TlSchema::readObject(confirmReader);
+        check(confirm.ctor() == Tl::PhoneConfirmCall && confirm.bytes("g_a") == caller.gA()
+              && confirm.longOr("key_fingerprint") == caller.keyFingerprint()
+              && confirm.obj("protocol").intOr("flags") == 3, "phone.confirmCall carries g_a and fingerprint");
+    }
+
+    say(QLatin1String("call signaling"));
+    {
+        // tgcalls V2 EncryptedConnection vectors from gotd/td v0.180.0, the same
+        // fixtures the C89 engine reproduces. Key is 256 bytes; the first outgoing
+        // caller message has seq 0x40000001 (requires-ack) and x=128.
+        const QByteArray key = hex(
+            "0b30557a9fc4e90e33587da2c7ec11365b80a5caef14395e83a8cdf2173c6186abd0f51a3f6489aed3f81d42678cb1d6fb20456a8fb4d9fe23486d92b7dc0126"
+            "4b7095badf04294e7398bde2072c51769bc0e50a2f54799ec3e80d32577ca1c6eb10355a7fa4c9ee13385d82a7ccf1163b6085aacff4193e6388add2f71c416"
+            "68bb0d5fa1f44698eb3d8fd22476c91b6db00254a6f94b9de03284d7297bce1062b50759abfe4092e53789dc2e70c31567ba0c5ea0f34597ea3c8ed12375c8"
+            "1a6cbf0153a5f84a9cef3183d6287acd1f61b40658aafd4f91e43688db2d7fc21466b90b5daff24496e93b8dd02274c7196bbe0052a4f7499bee3082d52779cc1e6");
+        const QByteArray callerPayload = hex("7b224074797065223a224d656469615374617465222c22766964656f5374617465223a22616374697665222c226d75746564223a66616c73657d");
+        const QByteArray callerBody = hex("400000017f0000003a7b224074797065223a224d656469615374617465222c22766964656f5374617465223a22616374697665222c226d75746564223a66616c73657d");
+        const QByteArray callerPacket = hex("76980eba1fb5e9345ba04725bad903667acbfcb01eb943118671e2c462dcb1437711723224730684d5ebb10ffed043257061fa52aba384bf6495a3be7cd9184f2741a5de8ab2934f6a774fb2015cfc7564fd25");
+        const QByteArray ackBody = hex("00000001fe40000001ff");
+        const QByteArray ackPacket = hex("befcf3e64da263d7839d0a6a153ca7f88ecf0f50da0d9f883095");
+        const QByteArray calleePayload = hex("7b224074797065223a2243616e64696461746573222c2263616e64696461746573223a5b7b22736470537472696e67223a2263616e6469646174653a3120312075647020323132323236303232332031302e302e302e322035303030302074797020686f7374227d5d7d");
+        const QByteArray calleePacket = hex("f1d55a83f575b816f50824093c861fe99c7a7facd604a3f1028450ae2d882e16d76435def98bc7fa17f6e4f4b1730615877b8d8952c1769185c1117fdf660f1c429abfbe62d61a8f0fc64ee47690441dd69e8178960186d92393f120ee45b077fd099a87037eaceaa2b0493a7d6f2e5c33bc644ca0e8176c5a80b7322e11e21ef2ab75");
+
+        CallSignaling caller, callee;
+        caller.init(key, true);
+        callee.init(key, false);
+        check(caller.isReady() && callee.isReady() && caller.isCaller() && !callee.isCaller(),
+              "channel keyed for caller and callee");
+        check(CallSignaling::buildMessageBody(0x40000001u, callerPayload) == callerBody,
+              "message body seq + 0x7f + length + payload");
+        check(CallSignaling::buildAcksBody(1, QList<quint32>() << 0x40000001u) == ackBody,
+              "ack body head + 0xfe + 0xff records");
+        const QByteArray produced = caller.encryptMessage(callerPayload);
+        check(produced == callerPacket, "caller AES-CTR packet matches gotd vector");
+
+        bool ok = false;
+        QList<QByteArray> msgs = callee.decryptMessages(produced, &ok);
+        check(ok && msgs.size() == 1 && msgs.at(0) == callerPayload,
+              "callee decrypts the caller payload");
+        const QList<quint32> acks = callee.drainAcks();
+        check(acks.size() == 1 && acks.at(0) == 0x40000001u,
+              "callee owes one ack for the requires-ack seq");
+        const QByteArray producedAck = callee.encryptAcks(acks);
+        check(producedAck == ackPacket, "ack packet matches gotd vector");
+        bool ackOk = false;
+        QList<QByteArray> empty = caller.decryptMessages(producedAck, &ackOk);
+        check(ackOk && empty.isEmpty(), "caller opens the ack packet");
+
+        const QByteArray calleeProduced = callee.encryptMessage(calleePayload);
+        check(calleeProduced == calleePacket, "callee direction uses x=136");
+        bool ok2 = false;
+        QList<QByteArray> msgs2 = caller.decryptMessages(calleeProduced, &ok2);
+        check(ok2 && msgs2.size() == 1 && msgs2.at(0) == calleePayload,
+              "caller decrypts the callee payload");
+
+        bool replayOk = false;
+        callee.decryptMessages(produced, &replayOk);
+        check(!replayOk, "replayed packet is rejected");
+        QByteArray tampered = caller.encryptMessage(QByteArray("tamper"));
+        tampered[tampered.size() - 1] = char(uchar(tampered.at(tampered.size() - 1)) ^ 0x01);
+        bool tamperOk = false;
+        callee.decryptMessages(tampered, &tamperOk);
+        check(!tamperOk, "tampered packet fails the msg_key check");
     }
 
     say(QLatin1String("opus voice"));
