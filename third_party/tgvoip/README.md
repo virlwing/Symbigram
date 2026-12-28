@@ -48,7 +48,7 @@ libraries; their headers are isolated behind `engine/mbedtls_compat.h` and
 `engine/opus_compat.h`.
 
 A clean configure through FetchContent (no local source overrides) was built
-and all nine tests passed on macOS before this status was written.
+and all ten tests passed on macOS before this status was written.
 
 ## What is implemented
 
@@ -60,6 +60,7 @@ and all nine tests passed on macOS before this status was written.
 | tgcalls-V2 JSON control messages | `engine/call_signaling.c`, `.h` | Byte-exact InitialSetup/Candidates/MediaState/NegotiateChannels against gotd, plus parser and edge cases; 52 checks |
 | stateful control channel | `engine/call_control.c`, `.h` | gotd-exact sequences/acks, chaining, replay window, message callbacks; 43 checks |
 | call-setup controller | `engine/call_controller.c`, `.h` | V2 InitialSetup/Candidates/NegotiateChannels state machine for both roles, ACK draining; 51 checks |
+| ICE candidates / STUN Binding | `engine/ice_stun.c`, `.h` | Pion-exact Binding request/response, HMAC-SHA1 integrity, CRC32 fingerprint, XOR-MAPPED-ADDRESS, IPv4 candidate parser; 32 checks |
 | DTLS-SRTP handshake | `engine/dtls_srtp.c`, `.h` | mbedtls DTLS 1.2, mutual ECDSA P-256 certificates, SHA-256 fingerprint check, `use_srtp` Aes128CmHmacSha1_80, key export |
 | SRTP | `engine/srtp.c`, `.h` | RTP protection, auth, ROC/wrap, 64-packet replay window |
 | Opus | `engine/opus_codec.c`, `.h` | Mono 8/16 kHz, 20 ms, complexity 0, in-band FEC, no DTX, PLC |
@@ -75,6 +76,7 @@ Commands run from this directory:
 ./build/test_signaling tests/vectors/signaling_golden.txt
 ./build/test_control tests/vectors/golden.txt
 ./build/test_controller
+./build/test_stun
 ./build/test_dtls tests/certs
 ./build/test_srtp tests/vectors/srtp_golden.txt
 ./build/test_opus
@@ -89,6 +91,7 @@ PASS: 28 checks against tests/vectors/golden.txt
 PASS: 52 signaling checks against gotd fixtures and edge cases
 PASS: 43 stateful control-channel checks
 PASS: 51 call-controller checks
+PASS: 32 ICE candidate/STUN checks
 PASS: 42 DTLS-SRTP loopback checks
 PASS: 22 SRTP checks against tests/vectors/srtp_golden.txt
   8000 Hz: 100 frames, average 29.5 encoded bytes, decoded mean |x| 3687
@@ -99,7 +102,7 @@ PASS: 41 jitter-buffer checks
 PASS: 23 end-to-end media checks
 ```
 
-That is 316 harness assertions, all passing. CTest reports 9/9 tests passed.
+That is 348 harness assertions, all passing. CTest reports 10/10 tests passed.
 The counts are assertion counts, not code-coverage numbers.
 
 What the tests actually establish:
@@ -178,9 +181,10 @@ hidden behind the green tests.
    C code checks the 2048-bit shape, generator range and peer-value range, while
    the reference fixtures use the RFC 3526 safe prime. Production must validate
    the server-supplied group as the official clients do.
-3. **No ICE/STUN/TURN/ReflectorPort.** There is no candidate gathering,
-   connectivity checks, nomination, demultiplexing, relay framing, or NAT
-   traversal. DTLS starts on a fixed pair of fake addresses. Telegram's custom
+3. **No ICE agent, TURN or ReflectorPort yet.** The STUN Binding message and
+   IPv4 candidate codec exists and is tested, but there is no gathering/check
+   scheduling, nomination, demultiplexing, TURN or ReflectorPort framing. DTLS
+   still starts on a fixed pair of fake addresses. Telegram's custom
    ReflectorPort remains the largest missing connectivity piece.
 4. **No official-client or Pion DTLS interop test yet.** DTLS is mbedtls to
    mbedtls, and SRTP is checked against Pion's golden packets. Pion/WebRTC
