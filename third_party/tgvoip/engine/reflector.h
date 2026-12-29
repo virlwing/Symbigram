@@ -11,6 +11,7 @@ typedef struct reflector_port {
     hal_u8 tag[16], remote[4];
     hal_u32 next, check_at;
     unsigned int id, attempts;
+    unsigned int hello_sent, incoming, hello_replies, framed_packets, checks_sent;
     int ready, advertised, failed, have_peer;
 } reflector_port;
 

@@ -487,6 +487,10 @@ static int drain_udp(call_media *m)
         if (ice_stun_is_message(buf, len)) {
             rc = ice_agent_handle_datagram(agent_for(m, route), &from, buf, len,
                                            m->io.now_ms(m->io.ctx), sender_for(route), m);
+            /* A valid ICE transaction also proves relay reachability.
+             * A datagram with correct framing alone proves nothing. */
+            if (rc == HAL_OK && route >= REFLECTOR)
+                m->reflectors[route - REFLECTOR].ready = 1;
             note_ice_selected(m);
             if (rc != HAL_OK && rc != HAL_ERR_INVAL && rc != HAL_ERR_UNSUPPORTED)
                 return fail(m, rc);

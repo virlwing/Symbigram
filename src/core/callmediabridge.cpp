@@ -164,13 +164,15 @@ QString CallMediaBridge::statusText() const
     if (m_media->ice_selected_seen) return tr("Securing voice...");
     if (!m_media->ctrl.remote_setup_known) return tr("Waiting for voice setup...");
     if (m_media->relay_only) {
-        int ready = 0, matched = 0;
+        int ready = 0, matched = 0, checking = 0;
         for (int i = 0; i < m_media->reflector_count; ++i) {
             const reflector_port &r = m_media->reflectors[i];
             if (r.ready) ++ready;
             if (r.ready && r.have_peer) ++matched;
+            if (r.advertised && r.have_peer && !r.failed) ++checking;
         }
         if (m_media->turn.allocated) return tr("Checking TURN path");
+        if (checking) return tr("Checking relay connection");
         if (!ready) return tr("Waiting for relay replies");
         if (!matched) return tr("Waiting for peer relay");
         return tr("Checking relay connection");
@@ -182,15 +184,25 @@ QString CallMediaBridge::summary() const
 {
     if (!m_media) return m_failureSummary;
     int replies = 0, peers = 0;
+    unsigned int sent = 0, attempts = 0, checks = 0, incoming = 0, rejected = 0;
     for (int i = 0; i < m_media->reflector_count; ++i) {
         const reflector_port &r = m_media->reflectors[i];
         if (r.ready) ++replies;
         if (r.have_peer) ++peers;
+        attempts += r.attempts;
+        sent += r.hello_sent;
+        checks += r.checks_sent;
+        incoming += r.incoming;
+        rejected += r.incoming - r.framed_packets - r.hello_replies;
     }
     QString result = statusText();
     if (m_media->reflector_count)
-        result += tr("\nRelays replied %1/%2, peer matches %3")
+        result += tr("\nRelays reachable %1/%2, peer matches %3")
                 .arg(replies).arg(m_media->reflector_count).arg(peers);
+    if (attempts && !m_media->ice_selected_seen) {
+        result += tr("\nRegistrations queued %1/%2, checks %3").arg(sent).arg(attempts).arg(checks);
+        result += tr("\nRelay packets in %1, bad frames %2").arg(incoming).arg(rejected);
+    }
     if (m_media->media_started)
         result += tr("\nAudio packets sent %1, received %2")
                 .arg(m_media->frames_sent).arg(m_media->rtp_received);

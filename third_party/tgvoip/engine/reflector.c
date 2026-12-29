@@ -111,7 +111,11 @@ int reflector_send(void *ctx, const hal_addr *to, const void *data, hal_size n)
     hal_size padded = (n+3u) & ~3u;
     if (slot < 0) return HAL_ERR_INVAL;
     r = &m->reflectors[slot];
-    if (!r->ready || !r->have_peer || n > CALL_MEDIA_MAX_DTLS_PACKET) return HAL_ERR_INVAL;
+    if (r->failed || !r->have_peer || n > CALL_MEDIA_MAX_DTLS_PACKET) return HAL_ERR_INVAL;
+    /* A lost registration reply must not deadlock a matched peer. Before
+     * registration only the ICE checklist can send connectivity checks. */
+    if (!r->ready && (!r->advertised || !ice_stun_is_message((const hal_u8 *)data, n)))
+        return HAL_ERR_INVAL;
     memcpy(p, r->tag, 12u);
     memcpy(p+12, r->remote, 4u);
     memcpy(p+16, r->tag+12, 4u);
@@ -120,7 +124,12 @@ int reflector_send(void *ctx, const hal_addr *to, const void *data, hal_size n)
     p[23] = (hal_u8)n;
     memcpy(p+24, data, n);
     memset(p+24+n, 0, padded-n);
-    return m->io.udp_send(m->io.ctx, &r->server, p, 24u+padded);
+    {
+        int rc = m->io.udp_send(m->io.ctx, &r->server, p, 24u+padded);
+        if (rc == HAL_OK && !r->ice.selected && ice_stun_is_message((const hal_u8 *)data, n))
+            ++r->checks_sent;
+        return rc;
+    }
 }
 
 /* 0 unrelated, 1 consumed, 3 + slot for an unwrapped datagram. */
@@ -132,11 +141,15 @@ int reflector_receive(call_media *m, const hal_addr *from, hal_u8 *p, hal_size *
     unsigned int i;
     if (slot < 0) return 0;
     r = &m->reflectors[slot];
+    ++r->incoming;
     if (*n < 16u || memcmp(p, r->tag, 12u)) return 1;
     if (r->failed || memcmp(p+12, r->tag+12, 4u) || *n < 24u) return 1;
     if (*n >= 28u) {
         for (i = 16u; i < 28u && p[i] == 255u; ++i) {}
         if (i == 28u) {
+            ++r->hello_replies;
+            if (!r->ready && r->advertised && !r->ice.selected && r->ice.check_count)
+                r->ice.checks[0].attempts = 0;
             r->ready = 1;
             return 1;
         }
@@ -145,7 +158,7 @@ int reflector_receive(call_media *m, const hal_addr *from, hal_u8 *p, hal_size *
     size = ((hal_size)p[22] << 8) + p[23];
     if (!size || size > CALL_MEDIA_MAX_DTLS_PACKET ||
         *n != 24u + ((size+3u) & ~3u)) return 1;
-    r->ready = 1;
+    ++r->framed_packets;
     memmove(p, p+24, size);
     *n = size;
     return REFLECTOR_ROUTE_BASE + slot;
@@ -168,11 +181,15 @@ static int poll_one(call_media *m, int slot, hal_u32 now)
         memset(hello+32, 0, 8u);
         hello[39] = 123;
         rc = m->io.udp_send(m->io.ctx, &r->server, hello, sizeof(hello));
+        if (rc == HAL_OK) ++r->hello_sent;
         if (rc != HAL_OK && rc != HAL_ERR_AGAIN && r->ice.selected) return rc;
         r->attempts++;
         r->next = now + (r->ready ? 10000u : 500u);
     }
-    if (r->ready && !r->advertised && m->ctrl.local_setup_sent) {
+    /* Only advertise a provisional path when authenticated signaling
+     * already supplied a matching peer candidate for this server. */
+    if (!r->advertised && m->ctrl.local_setup_sent &&
+        (r->ready || (r->have_peer && r->hello_sent >= 3u))) {
         char line[128] = "candidate:";
         decimal(line, 4u + (unsigned int)slot);
         strcat(line, " 1 udp ");

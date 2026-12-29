@@ -91,7 +91,7 @@ The call protocol is audio-only: the video flag is zero in `requestCall` and
   preflight under the project include paths before the link.
 - The vendored C89 engine's host suite passes 14/14 tests, including
   52 checks for tgcalls V2 InitialSetup, Candidates, MediaState and
-  NegotiateChannels JSON, 17 for runtime-generated ECDSA P-256 call identities, 111 for the call-media session (direct and forced-relay ICE, STUN gathering, DTLS-SRTP, SRTP/RTP, Opus and jitter over host callbacks), 46 for the stateful control channel (gotd-exact
+  NegotiateChannels JSON, 17 for runtime-generated ECDSA P-256 call identities, 151 for the call-media session (direct and forced-relay ICE, STUN gathering, DTLS-SRTP, SRTP/RTP, Opus and jitter over host callbacks), 46 for the stateful control channel (gotd-exact
   sequences/acks, chaining, replay and forged packets), 51 for the two-role
   call-setup controller (setup/candidates/negotiation, remote-offer-first path,
   SSRC capture and ACK draining), 32 for Pion-exact ICE STUN Binding messages,
@@ -148,6 +148,15 @@ registration at the second. It rejects direct traffic. The X6-00 emulator also
 exchanged synthetic encrypted audio in both directions over a local second
 reflector with the first silent. This does not establish interoperability
 with Telegram Desktop or verify the physical microphone.
+
+If the peer supplied a matching reflector over encrypted signaling and three
+registrations were queued without a reply, the client can advertise that
+candidate and perform ICE checks. Before reachability is established only
+STUN checks can be sent in relay data frames. The media path still requires
+ICE selection and DTLS fingerprint verification. The X6 loopback test with
+all caller registration replies dropped delivered 33 RTP packets each way.
+The Calls summary distinguishes successful socket writes from inbound relay
+packets and rejected frames. A socket write cannot prove network delivery.
 
 The Symbian clock uses nanokernel ticks and the device tick period. The older
 system tick count advanced only 142 ticks in 2.2 seconds on EKA2L1. After a

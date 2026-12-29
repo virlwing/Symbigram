@@ -166,6 +166,7 @@ static int fake_turn(endpoint *e, const hal_u8 *p, hal_size len)
 
 /* Echo the special control marker, then forward intact addressed frames.
  * Drop the first hello so premature advertising and missing retries fail. */
+static int lose_caller_ack;
 static int fake_reflector(endpoint *e, const hal_u8 *p, hal_size n)
 {
     static const hal_u8 suffix[24] = {
@@ -176,6 +177,7 @@ static int fake_reflector(endpoint *e, const hal_u8 *p, hal_size n)
     if (n == 40u && !memcmp(p+16, suffix, 24u)) {
         if (++e->hellos == 1) return HAL_OK;
         memcpy(e->registered, p, 16u);
+        if (lose_caller_ack && e == &ep_caller) return HAL_OK;
         return queue_push(&e->udp_in, p, 28u);
     }
     if (n < 24u || memcmp(e->peer->registered, p, 16u) ||
@@ -471,6 +473,12 @@ static int run_call(void)
         CHECK(ep_caller.hellos >= 2 && ep_callee.hellos >= 2 &&
               ep_caller.media.reflectors[1].ice.selected && ep_callee.media.reflectors[1].ice.selected,
               "reflector handshake retries and nomination");
+        if (lose_caller_ack) {
+            const reflector_port *matched = &ep_caller.media.reflectors[1];
+            CHECK(matched->hello_sent >= 3 && matched->checks_sent &&
+                  matched->ready && !matched->hello_replies && matched->framed_packets && matched->ice.selected,
+                  "matched relay succeeds through authenticated ICE without caller hello replies");
+        }
     } else {
         CHECK(ep_caller.media.local_candidate_sent && ep_callee.media.local_candidate_sent,
               "both sent explicit host candidates");
@@ -597,7 +605,7 @@ static int run_call(void)
         fprintf(stderr, "%d of %d call-media checks failed\n", checks_failed, checks_run);
         return 1;
     }
-    if (relay_mode == 2) printf("PASS: %d call-media checks\n", checks_run);
+    if (lose_caller_ack) printf("PASS: %d call-media checks\n", checks_run);
     return 0;
 }
 
@@ -614,6 +622,9 @@ int main(void)
     relay_mode = 1;
     if (run_call()) return 1;
     relay_mode = 2;
+    forwarded = blocked = 0;
+    if (run_call()) return 1;
+    lose_caller_ack = 1;
     forwarded = blocked = 0;
     return run_call();
 }
