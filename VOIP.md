@@ -90,9 +90,9 @@ The call protocol is audio-only: the video flag is zero in `requestCall` and
   app-side AES source was renamed `src/core/aesctr.cpp` so it no longer collides with
   mbedtls `aes.c` as `aes.o`. All 80 active mbedtls sources also passed a cpp.exe
   preflight under the project include paths before the link.
-- The vendored C89 engine's host suite passes 13/13 tests / 422 checks, including
+- The vendored C89 engine's host suite passes 14/14 tests / 446 checks, including
   52 checks for tgcalls V2 InitialSetup, Candidates, MediaState and
-  NegotiateChannels JSON, 17 for runtime-generated ECDSA P-256 call identities, 46 for the stateful control channel (gotd-exact
+  NegotiateChannels JSON, 17 for runtime-generated ECDSA P-256 call identities, 24 for the call-media session (controller, ICE, DTLS-SRTP, SRTP/RTP, Opus and jitter over host callbacks), 46 for the stateful control channel (gotd-exact
   sequences/acks, chaining, replay and forged packets), 51 for the two-role
   call-setup controller (setup/candidates/negotiation, remote-offer-first path,
   SSRC capture and ACK draining), 32 for Pion-exact ICE STUN Binding messages,
@@ -118,10 +118,11 @@ The call protocol is audio-only: the video flag is zero in `requestCall` and
 
 1. **Media transport bridge.** The engine and HAL are linked, but there is no C++
    `CallMedia` session driving them. The controller/ICE/DTLS-SRTP/Opus path is proven
-   only by the host tests and the in-memory two-endpoint call test. Per-call ECDSA
-   identities now exist in `engine/call_identity.c` and are host-tested, but no
-   `CallMedia` session wires them into the app; the RTP/RTCP loop is still to be
-   written. TURN and Telegram ReflectorPort are not implemented, and IPv4 host
+   by the host tests and the in-memory two-endpoint call test. The C89
+   `engine/call_media.c` session now exists and is host-tested end-to-end with
+   runtime identities, ICE, DTLS-SRTP, SRTP/RTP, Opus and jitter, but the S60 app
+   does not instantiate it yet; the Qt wrapper and TelegramSession wiring are
+   still to be written. TURN and Telegram ReflectorPort are not implemented, and IPv4 host
    candidates are the only ICE candidates the engine can gather.
 2. **Call audio I/O.** The Symbian HAL has preallocated 20 ms microphone/speaker
    rings, but no media loop has exercised them. There is no microphone/earpiece route,

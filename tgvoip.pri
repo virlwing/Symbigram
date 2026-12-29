@@ -9,6 +9,7 @@ INCLUDEPATH += $$TGVOIP_DIR $$TGVOIP_DIR/engine \
 SOURCES += \
     $$TGVOIP_DIR/engine/call_crypto.c \
     $$TGVOIP_DIR/engine/call_identity.c \
+    $$TGVOIP_DIR/engine/call_media.c \
     $$TGVOIP_DIR/engine/call_signaling.c \
     $$TGVOIP_DIR/engine/call_control.c \
     $$TGVOIP_DIR/engine/call_controller.c \
