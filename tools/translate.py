@@ -4,7 +4,7 @@
 # Vietnamese and Hebrew are no longer built in - they ship as add-on packs, and their tables
 # now live in addons/vietnamese/ and addons/hebrew/. See addons/build-pack.cmd.
 #
-#   lupdate -extensions qml,cpp,h -no-obsolete src qml -ts translations/symbigram_ru.ts translations/symbigram_uk.ts
+#   lupdate -extensions cpp,h -no-obsolete src -ts translations/symbigram_ru.ts translations/symbigram_uk.ts
 #   python tools/translate.py
 #   lrelease translations/symbigram_ru.ts translations/symbigram_uk.ts
 import os

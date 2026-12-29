@@ -39,7 +39,6 @@ HEADERS += \
     src/app/mediacache.h \
     src/app/voiceplayer.h \
     src/app/voicerecorder.h \
-    src/app/piglernotifier.h \
     src/core/callproxy.h \
     src/core/callmediabridge.h
 
@@ -57,7 +56,6 @@ SOURCES += \
     src/app/mediacache.cpp \
     src/app/voiceplayer.cpp \
     src/app/voicerecorder.cpp \
-    src/app/piglernotifier.cpp \
     src/symbian/halsymbian.cpp \
     src/core/callproxy.cpp \
     src/core/callmediabridge.cpp
@@ -78,7 +76,7 @@ symbian {
 
 
     # The standard notifier (tone/vibration/global query) and the address book, media and
-    # device libraries.  Pigler and the Belle-only discreet-popup APIs are not compiled here.
+    # device libraries.  The Belle-only discreet-popup APIs are not compiled here.
     LIBS += -lavkon -laknnotify -lhwrmvibraclient -lcone -leikcore -lapgrfx -lws32
     LIBS += -lhal -lesock -linsock -lc
     LIBS += -lmediaclientaudiostream -lmediaclientaudioinputstream -lmediaclientaudio

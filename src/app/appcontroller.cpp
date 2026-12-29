@@ -12,7 +12,6 @@
 #include "mediacache.h"
 #include "voicerecorder.h"
 #include "notifier.h"
-#include "piglernotifier.h"
 #include "telegramsession.h"
 #include "tgapi.h"
 #include <QRegExp>
@@ -177,16 +176,6 @@ AppController::AppController(QObject *parent)
     m_notifier->setSoundVolume(soundVolume());
     m_notifier->setVibrationMs(vibrationMsFor(vibrationLength()));
 
-    // Optional status-bar ("envelope") notifications on Belle via Pigler. init() quietly fails
-    // (and everything stays as-is) when Pigler is not installed, or on S^3/Anna.
-    m_pigler = new PiglerNotifier(this);
-#ifdef SGM_UID3
-    m_pigler->init(QLatin1String("Symbigram"), SGM_UID3);
-#else
-    m_pigler->init(QLatin1String("Symbigram"), 0);
-#endif
-    connect(m_pigler, SIGNAL(tapped(QString)), this, SIGNAL(openChatRequested(QString)));
-
     connect(m_session, SIGNAL(stateChanged()), this, SLOT(onSessionState()));
     connect(m_session, SIGNAL(disconnected(QString)), this, SLOT(onSessionDisconnected(QString)));
     connect(m_session, SIGNAL(signedIn()), this, SLOT(onSignedIn()));
@@ -298,7 +287,6 @@ bool AppController::eventFilter(QObject *watched, QEvent *event)
     if (event->type() == QEvent::ApplicationActivate) {
         m_foreground = true;
         if (m_notifier->pendingCount() > 0) m_notifier->setPendingCount(0);
-        m_pigler->clearAll();          // coming to the foreground clears the status-bar entries
         m_session->setOnline(true);
     } else if (event->type() == QEvent::ApplicationDeactivate) {
         m_foreground = false;
@@ -1264,7 +1252,6 @@ void AppController::onSignedIn()
 void AppController::onSignedOut(const QString &reason)
 {
     m_chat->close();
-    m_pigler->clearAll();
     setBusy(false);
     m_checkingPassword = false;
     m_loginError = reason;
@@ -1314,19 +1301,13 @@ void AppController::onMessage(const TgMessage &m)
         return;
     }
     if (foreground) return;
-    if (!notifications()) return;                 // the master switch silences everything, Pigler too
+    if (!notifications()) return;
 
     QString who = m_session->peers().title(m.peer);
     if (m.peer.isGroup()) who = m_session->peers().userName(m.fromId) + QLatin1String(" @ ") + who;
     QString text = m.text.isEmpty() ? m.note : m.text;
 
-    // Pigler (Belle notification-drawer entry) fires for incoming messages while backgrounded. It
-    // deliberately ignores the per-chat Telegram mute and the Archive, but DOES respect the
-    // groups/channels toggle (user request): a silenced group posts nothing to Pigler either. No-op
-    // when Pigler isn't installed. (Cleared when the app comes to the foreground.)
     const bool groupSilenced = m.peer.isGroup() && !groupNotifications() && !m.mentioned;
-    if (!groupSilenced)
-        m_pigler->showMessage(m.peer.key(), who, text);
 
     // The pop-up / "new messages" query / vibration still respect the fine-grained silencers: a
     // per-chat mute (from Telegram's notify settings), the Archive, and the groups/channels toggle.

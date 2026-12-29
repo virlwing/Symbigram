@@ -1,5 +1,5 @@
-# The MTProto / Telegram core shared by the phone app (Symbigram.pro) and the desktop
-# harness (tools/symbigram-cli). Pure QtCore + QtNetwork, no UI, no third-party code.
+# The MTProto / Telegram core shared by the phone app (SymbigramS60.pro) and the desktop
+# harness (tools/symbigram-cli). QtCore, QtNetwork, Opus and mbed TLS.
 # Also generates src/core/tgcredentials.h from credentials.cfg (see credentials.cfg.template).
 
 QT += core network

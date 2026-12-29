@@ -1,6 +1,6 @@
 # Voice-call and S60v5 port status
 
-This tree is based on Symbigram upstream `ff60a9e` and adds call signaling plus a second,
+This tree builds on Symbigram upstream `ff60a9e` and targets the
 S60 5th Edition frontend for the Nokia X6-00. The C89 media engine is vendored under
 `third_party/tgvoip/` and runs through CallMediaBridge on S60. This document records what is actually in this tree.
 
@@ -34,17 +34,14 @@ S60 5th Edition frontend for the Nokia X6-00. The C89 media engine is vendored u
   `src/core/callsignaling_s60.cpp` instead: its backend is the C89 `call_control` module
   (AES-CTR, sequence, replay window, explicit ACKs), while desktop/CLI keep the original
   C++ implementation.
-- `src/app/appcontroller.*` - shared call properties and actions used by both
-  frontends, background incoming-call alert, and a bounded S60 startup fallback
-  for environments where Qt's Symbian network-session open never completes.
-- `qml/CallPage.qml`, `qml/ChatPage.qml`, `qml/main.qml` - the existing Belle
-  QML frontend's call page and menu entry.
+- `src/app/appcontroller.*` exposes call controls and background incoming-call alerts.
+  The session tracks call generations so a late response cannot take over a redial.
 - `src/s60/*` and `SymbigramS60.pro` - the S60v5 Qt Widgets frontend:
   - Discofi-style Chats / Calls / Settings tabs, flat list rows, chevrons and
     a two-key softkey bar, light and dark themes;
   - phone-number login, chat list, plain-text message history, send, join,
-    read marking, folders and secret-chat accept/discard through the same
-    `AppController` and models as the QML app;
+    read marking, folders and secret-chat accept/discard through the shared
+    `AppController` and original models;
   - incoming/outgoing call screen with Answer, Decline and End call;
   - no Qt Quick or QtDeclarative dependency.
 - S60v5-specific build guards:
@@ -58,24 +55,36 @@ S60 5th Edition frontend for the Nokia X6-00. The C89 media engine is vendored u
   control channel, the V2 InitialSetup/Candidates/NegotiateChannels setup
   controller, ICE candidate/STUN Binding message codecs and a minimal
   host-candidate ICE agent, with a two-endpoint V2-to-ICE-to-DTLS integration
-  test. It has a host test suite and is now linked into the S60 target; the QML/CLI
-  targets do not link it. `src/symbian/halsymbian.cpp` supplies the Symbian HAL pieces
+  test. It has a host test suite and is now linked into the S60 target; the CLI
+  uses the C++ signaling implementation. `src/symbian/halsymbian.cpp` supplies the Symbian HAL pieces
   the engine needs: secure RNG, monotonic time, the fixed arena, IPv4 local addresses and
   UDP over `QUdpSocket`, plus 20 ms mono microphone/speaker rings over MDA audio streams
   (16 kHz or 8 kHz, preallocated, no per-frame heap use). TCP and TLS remain explicit
-  `HAL_ERR_UNSUPPORTED` stubs. No call loop drives UDP or audio yet.
+  `HAL_ERR_UNSUPPORTED` stubs in the media HAL. The bridge runs every 20 ms.
 
 The call protocol is audio-only: the video flag is zero in `requestCall` and
 `discardCall`. Advertised layers 65..92 are the tgcalls V2 range.
 
-## Verified
+## X6 reliability checks
+
+Partial audio prefill recovers when the next packet lies beyond the receive
+window. Setup times out after 35 seconds. Established media times out after
+20 seconds without authenticated peer audio or reports. A full speaker queue
+can recover for up to three seconds. Persistent failures and device errors
+end the call with a reason. The simulated direct and reflector calls cover
+startup loss, and the host suite tests missing peers and failed playback.
+
+On the EKA2L1 X6 profile the signed app retained its session across a restart.
+Offline diagnostics also exercised encrypted saves, recovery after interruption,
+paired SOCKS5 authentication and a loopback UDP round trip.
+
+## Earlier development checks
 
 - `symbigram-cli selftest` passes: 177 checks, including 12 **phone calls**
   checks (key agreement, commitment and fingerprint rejection,
   incoming/outgoing states, protocol flags/layers and requestCall/confirmCall/
   discardCall wire format) and 12 **call signaling** checks against gotd/td
   v0.180.0 fixtures.
-- The original Qt 4.7.4/QML GUI target still compiles and links.
 - The S60 target compiles and links with the Qt 4.7.3 S60v5 GCCE kit, including the
   vendored C89 engine, mbedtls 3.6.8 and the Symbian HAL. The final GCCE `UREL` link
   returned 0; the link includes call_crypto, call_control, call_controller, call_signaling,
@@ -163,23 +172,14 @@ system tick count advanced only 142 ticks in 2.2 seconds on EKA2L1. After a
 call, the Calls tab keeps a session-only summary with the last setup stage,
 relay responses and peer matches, plus packet counts if media started.
 
-## Not implemented yet
+## Remaining validation and limitations
 
-1. **Live media validation.** The C89 `engine/call_media.c` session is host-tested
-   end-to-end (runtime identity, controller, ICE, DTLS-SRTP, SRTP/RTP, Opus and
-   jitter). The S60 `CallMediaBridge` opens HAL UDP/audio and drives it from a 20 ms
-   `QTimer`; on an established S60 call `TelegramSession` hands it the V2 packets
-   and uses it instead of `CallSignaling` when it can start, otherwise it falls back
-   to signaling-only mode. The login test SIS reached an interactive phone form twice on
-   EKA2L1's X6-00 profile. A real code request and authentication remain untested. **No live call was placed.** Telegram-provided IPv4 STUN servers are used for
-   server-reflexive candidates when present. Standard UDP TURN still needs live
-   testing, as do ReflectorPort and RTCP with an official client.
-2. **Call audio I/O.** The HAL rings are driven by the bridge in that path, and the
-   S60 Options menu now exposes **Mute** when media is active (captured PCM becomes
-   silence in the continuing RTP stream, with a muted status line). No live call has
-   exercised it. Microphone/earpiece route selection, AEC, proximity handling and
-   interruption/background behavior are still absent. The call screen shows audio as
-   connected only when the media loop is active.
+1. **Live media validation.** Repeat a two-way Telegram call after changes to
+   the audio engine. Check direct connections, TURN and ReflectorPort with
+   an official client. Media startup errors end the call on the X6.
+2. **Audio devices.** The S60 Options menu supports mute. Microphone and
+   earpiece selection, echo cancellation, proximity handling and
+   interruptions still need work.
 3. **S60 UI feature coverage.** Message bodies are plain text with media
    labels; attachments, rich text/links, emoji artwork and media playback are
    not rendered. QR login is not exposed on S60; the app uses phone login.

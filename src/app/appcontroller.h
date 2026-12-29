@@ -20,7 +20,6 @@ class TopicsModel;
 class PhoneBook;
 class ImagePicker;
 class Notifier;
-class PiglerNotifier;
 class MediaCache;
 class QNetworkConfigurationManager;
 class VoiceRecorder;
@@ -143,7 +142,6 @@ public:
     void setVibrationLength(int index);
     Q_INVOKABLE QStringList vibrationLengthNames() const;
     static int vibrationMsFor(int index);
-    // Any alert channel on (used to gate the intrusive alerts; Pigler fires regardless).
     bool notifications() const { return popupMode() || soundMode() || vibrationMode(); }
     bool groupNotifications() const;
     /// Whether Save puts a photo in the phone's Images folder, where the Gallery shows it.
@@ -421,7 +419,6 @@ private:
     PhoneBook *m_contacts;
     ImagePicker *m_imagePicker;
     Notifier *m_notifier;
-    PiglerNotifier *m_pigler;   // Belle status-bar notifications (optional; no-op if unavailable)
     MediaCache *m_media;
     VoiceRecorder *m_recorder;
     QString m_downloadPath;   // the chosen public folder (recordings, WAV)

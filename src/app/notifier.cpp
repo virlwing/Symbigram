@@ -272,7 +272,7 @@ void Notifier::showPending()
     if (q) {
         // The "N new messages" query is a pop-up: it is raised only when a popup should fire for
         // this message (m_popQuery). Otherwise leave whatever is showing, and take it down only
-        // when nothing is pending. The passive envelope (and Pigler) are independent of all this.
+        // when nothing is pending. The passive envelope is independent of all this.
         if (count > 0 && m_popQuery) {
             TRAPD(err, q->ShowL(pendingText(count)));
             if (err != KErrNone) qWarning() << "notification query failed:" << err;
