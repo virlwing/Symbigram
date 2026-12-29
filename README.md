@@ -22,10 +22,12 @@ MTProto (hex or base64url secret), enter a hostname or IPv4 address and port,
 then tap **Save**. Tap a field to target it with the on-screen keys. Select
 **Direct** and save to disable the proxy while retaining the saved details.
 
-Only use trusted proxies. Proxy passwords and secrets are masked on screen
-but stored in local Qt settings without additional encryption. This setting
-covers Telegram client connections. Voice media and the device browser use
-separate connections. A registered Telegram API ID and hash are still required.
+Only use trusted proxies. Symbigram masks proxy passwords and MTProto secrets
+and encrypts them on disk. Opening the updated app migrates saved credentials.
+The host, port and username remain visible. Protect the whole emulator profile,
+since it contains both the app’s private key file and its settings. Old backups
+may still contain plaintext. Settings → Call proxy controls voice separately.
+A registered Telegram API ID and hash are still required.
 
 Symbigram needs no server of its own. The authorisation key is generated on the phone by Diffie-Hellman and never leaves it.
 

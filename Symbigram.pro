@@ -12,8 +12,14 @@ VERSION = 1.0.162
 QT += core gui network declarative
 
 include(core.pri)
+HEADERS += src/core/proxyvault.h
+SOURCES += src/core/proxyvault.cpp
 
-INCLUDEPATH += src/app
+# The S60 voice target already includes these via tgvoip.pri.
+VAULT_TLS = $$PWD/third_party/tgvoip/third_party/mbedtls
+INCLUDEPATH += src/app $$VAULT_TLS/include $$VAULT_TLS/library
+SOURCES += $$VAULT_TLS/library/chacha20.c $$VAULT_TLS/library/poly1305.c \
+           $$VAULT_TLS/library/chachapoly.c $$VAULT_TLS/library/constant_time.c
 
 HEADERS += \
     src/app/appcontroller.h \

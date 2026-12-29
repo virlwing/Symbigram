@@ -9,7 +9,8 @@ qmake pickwdd.pro -spec symbian-sbsv2 CONFIG+=release
 if errorlevel 1 exit /b 1
 call sbs -c arm.v5.urel.gcce4_4_1
 if errorlevel 1 exit /b 1
-call createpackage.bat PickWDD_template.pkg release-armv5 ..\..\cert\symbigram.cer ..\..\cert\symbigram.key symbigram
+if not defined SG_SIGNING_DIR exit /b 1
+call createpackage.bat PickWDD_template.pkg release-armv5 "%SG_SIGNING_DIR%\voice.pem" "%SG_SIGNING_DIR%\voice.key"
 if errorlevel 1 exit /b 1
 
 del /q *_unsigned.sis 2>nul

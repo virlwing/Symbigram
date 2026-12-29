@@ -311,7 +311,7 @@ public slots:
     void chooseDownloadFolder();
     /// Store the proxy settings, apply them, and reconnect so they take effect. `kind` is
     /// 0 for SOCKS5 or 1 for an MTProto proxy, whose `secret` is hex or base64url.
-    void saveProxy(bool enabled, const QString &host, const QString &port, const QString &user,
+    bool saveProxy(bool enabled, const QString &host, const QString &port, const QString &user,
                     const QString &pass, int kind, const QString &secret);
     /// Fills the proxy settings from a shared tg://proxy or t.me/proxy link and applies them at
     /// once - for the Settings dialog, where the intent is already explicit. Reports what went
@@ -322,7 +322,7 @@ public slots:
     /// a proxy link at all, handled or refused.
     bool offerProxyLink(const QString &link);
     /// Applies the link last offered. Called from the confirmation dialog.
-    void acceptProxyLink();
+    bool acceptProxyLink();
     void setProxyEnabled(bool on);
     void openUrl(const QString &url);
     void copyText(const QString &text);
@@ -412,6 +412,8 @@ private:
     void applyProxy();                             // push current settings to the session + reconnect
 
     QSettings m_settings;
+    QString m_proxyCredential;
+    bool m_proxyReadable;
     TelegramSession *m_session;
     ChatsModel *m_chats;
     MessagesModel *m_chat;

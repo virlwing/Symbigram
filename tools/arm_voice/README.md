@@ -1,3 +1,20 @@
+## Private SIS signing
+
+On the build Mac, run `python3 tools/arm_voice/signing.py` once in the repository
+root to create an RSA signing identity. The default directory is
+`../.symbigram-signing`. To use a different owner-only folder outside Git, set
+`SG_SIGNING_DIR` to an absolute path before generating and building. Generation
+refuses to replace an existing directory. Back up this folder securely. Its
+private key is protected by file permissions, with no passphrase. Never share it.
+
+The old key and passphrase remain in Git history. Retire them. The packaging
+script checks the pinned template against its original embedded certificate,
+then replaces the certificate and signature and verifies the result. The
+self-signed certificate uses SHA-256. The S60 SIS controller uses RSA/SHA-1
+for compatibility. Treat the resulting installer as a local test build.
+
+## Rebuild
+
 Run `python3 tools/arm_voice/rebuild.py` from the repository root
 on the configured Mac. The script prints a private build directory and the
 signed SIS path. It uses Clang ARMv5TE, a build-only SDK header overlay,
@@ -99,9 +116,27 @@ ends on proxy failure. Choose Direct and Save to disable the proxy.
    sent and received packets when its session closes.
 4. Ctrl+C stops the helper. On restart it generates a new password, so
    update the phone before the next call. SOCKS5 username/password travels
-   in clear text and the app saves it in local settings. Never reuse an
+   in clear text on the SOCKS5 link. At-rest encryption does not protect
+   this network hop. Never reuse an
    account password. The helper allows only the selected client's IP,
    UDP to public IPv4 destinations, and replies from contacted endpoints.
+
+### Saved proxy credentials
+
+Both proxy forms use ChaCha20-Poly1305 from the bundled mbed TLS library.
+A random 32-byte key lives under the Symbian app’s private SID directory on C.
+The secret or password is bound to its proxy group, type, user and endpoint.
+The app migrates legacy settings on load, retaining enabled states. A missing
+key or failed authentication requires re-entering the credential. Protect the
+entire emulator profile and any previous copies. A copy of the settings alone
+cannot decrypt the credentials. A copy of the whole profile includes the key.
+
+To test on EKA2L1, substitute `tools/arm_voice/proxyvault_smoke.cpp` for
+`src/s60/main_s60.cpp` in a private diagnostic build. Install the diagnostic
+and launch it twice. The test uses a separate INI file and synthetic values.
+Check `C:/sg-vault-test.txt` for PASS 2/2, then reinstall the normal signed
+SIS. The diagnostic tests legacy upgrades, non-ASCII passwords, tamper
+rejection, changed hosts, fresh nonces, removal and cross-process reads.
 
 ### Local regression checks
 

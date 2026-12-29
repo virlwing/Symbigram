@@ -12,6 +12,8 @@ VERSION = 1.0.162
 QT += core gui network
 
 include(core.pri)
+HEADERS += src/core/proxyvault.h
+SOURCES += src/core/proxyvault.cpp
 
 INCLUDEPATH += src/app src/s60
 

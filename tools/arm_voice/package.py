@@ -1,5 +1,6 @@
 """Rebuild and verify this project's developer SIS from the fixed 1.0.162 template."""
-import binascii, shlex, zlib
+import binascii, zlib
+from signing import identity
 from struct import unpack_from,pack
 from build import app,root,out,subprocess,hashlib
 from image import word,align
@@ -50,10 +51,13 @@ def package():
     chain,idx=fields(controller[1184:],[39,40])
     sigs,certdata=fields(chain,[2,22])
     cert,=fields(certdata,[37])
-    assert cert==subprocess.check_output(['openssl','x509','-in',app/'cert/symbigram.cer','-outform','der'])
-    algorithm,old_sig=fields(sigs[8:],[38,37])
+    # The pinned template has its own historical certificate. Never sign with it.
+    old_algorithm,old_sig=fields(sigs[8:],[38,37])
     pub=out/'public.pem'
-    pub.write_bytes(subprocess.check_output(['openssl','x509','-in',app/'cert/symbigram.cer','-pubkey','-noout']))
+    def set_public(der):
+        pub.write_bytes(subprocess.check_output(
+            ['openssl','x509','-inform','der','-pubkey','-noout'],input=der))
+    set_public(cert)
     def verify(content,sig):
         (out/'verify.bin').write_bytes(content)
         (out/'signature.der').write_bytes(sig)
@@ -71,11 +75,16 @@ def package():
     assert pre.count(previous)==1
     pre=pre.replace(previous,metadata(new,exe))
     files[0]=(new,exe)
-    cmd=next(x for x in (app/'cert/make-cert.cmd').read_text().splitlines() if x.lower().startswith('makekeys '))
-    parts=shlex.split(cmd)
-    pwd=parts[parts.index('-password')+1]
-    (out/'controller.bin').write_bytes(pre)
-    sig=subprocess.check_output(['openssl','dgst','-sha1','-sign',app/'cert/symbigram.key','-passin','stdin',out/'controller.bin'],input=(pwd+'\n').encode())
+    key,certificate=identity()
+    der=subprocess.check_output(['openssl','x509','-in',certificate,'-outform','der'])
+    if cert==der:
+        raise ValueError('Refusing the public template identity')
+    set_public(der)
+    certdata=field(37,der)
+    # S60 SIS controller signatures use the legacy SHA-1/RSA identifier.
+    # The new self-signed X.509 certificate itself uses SHA-256.
+    algorithm=field(1,'1.2.840.113549.1.1.5'.encode('utf-16le'))
+    sig=subprocess.check_output(['openssl','dgst','-sha1','-sign',key],input=pre)
     chain=array(36,[field(38,algorithm)+field(37,sig)])+field(22,certdata)
     c=compressed(field(13,pre+field(39,chain)+field(40,idx)))
     data=field(30,array(31,[array(32,[f for f,raw in files])]))

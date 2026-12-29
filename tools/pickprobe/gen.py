@@ -15,7 +15,7 @@ USER = 'ReadUserData WriteUserData UserEnvironment NetworkServices LocalServices
 # (target, uid, caps, tag, needs_cert).
 #
 # ANSWER (measured on the phone, 2026-10-14): MGFetch needs **WriteDeviceData**. Nothing else.
-# Symbigram declares it from v1.0.97 and is cert-signed with ../../cert/symbigram.cer.
+# For the historical capability probes, supply a local certificate and key.
 #
 # Full result table, each line a probe actually run on the device:
 #   ReadUserData WriteUserData                           -> -46
@@ -70,8 +70,9 @@ for target, uid, caps, tag, cert in PROBES:
           'if errorlevel 1 exit /b 1',
           'call sbs -c arm.v5.urel.gcce4_4_1',
           'if errorlevel 1 exit /b 1']
-    signing = (' ..' + bs + '..' + bs + 'cert' + bs + 'symbigram.cer ..' + bs + '..' + bs
-               + 'cert' + bs + 'symbigram.key symbigram') if cert else ''
+    if cert:
+        B += ['if not defined SG_SIGNING_DIR exit /b 1']
+    signing = r' "%SG_SIGNING_DIR%\voice.pem" "%SG_SIGNING_DIR%\voice.key"' if cert else ''
     B += ['call createpackage.bat %s_template.pkg release-armv5%s' % (target, signing),
           'if errorlevel 1 exit /b 1', '']
 B += ['del /q *_unsigned.sis 2>nul', 'dir /b *.sis']

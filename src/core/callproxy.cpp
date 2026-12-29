@@ -1,5 +1,6 @@
 // Copyright (C) 2026 - GPL-3.0-or-later, see LICENSE.
 #include "callproxy.h"
+#include "proxyvault.h"
 #include <QSettings>
 #include <QHostAddress>
 #include <string.h>
@@ -14,21 +15,15 @@ CallProxySettings CallProxySettings::load()
     c.host = s.value(QLatin1String("host")).toString();
     c.port = s.value(QLatin1String("port"), QLatin1String("1080")).toString();
     c.user = s.value(QLatin1String("user")).toString();
-    c.password = s.value(QLatin1String("password")).toString();
+    s.endGroup();
+    c.credentialsValid = ProxyVault::load(s, ProxyVault::Voice, c.password);
     return c;
 }
 
 bool CallProxySettings::save() const
 {
     QSettings s(QLatin1String("Symbigram"), QLatin1String("Symbigram"));
-    s.beginGroup(QLatin1String("callProxy"));
-    s.setValue(QLatin1String("enabled"), enabled);
-    s.setValue(QLatin1String("host"), host);
-    s.setValue(QLatin1String("port"), port);
-    s.setValue(QLatin1String("user"), user);
-    s.setValue(QLatin1String("password"), password);
-    s.sync();
-    return s.status() == QSettings::NoError;
+    return ProxyVault::save(s, ProxyVault::Voice, enabled, host, port, user, 0, password);
 }
 
 CallProxy::CallProxy(QObject *parent)
@@ -42,6 +37,10 @@ CallProxy::~CallProxy() { delete tcp; }
 void CallProxy::open(const CallProxySettings &config)
 {
     if (state != Idle) return;
+    if (!config.credentialsValid) {
+        fail(tr("Re-enter the call proxy password."));
+        return;
+    }
     const int port = config.port.toInt();
     user = config.user.toUtf8();
     password = config.password.toUtf8();

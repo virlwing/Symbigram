@@ -1562,7 +1562,7 @@ void S60Ui::updateProxyFields()
     m_proxyHint->setStyleSheet(QString::fromLatin1("color:%1").arg(m_theme.secondary.name()));
     if (m_voiceForm) {
         m_proxyHint->setText(direct ? tr("Voice uses your network. Chat proxy settings stay unchanged.")
-            : tr("Use trusted SOCKS5 UDP. Password saved in plain text. No direct fallback."));
+            : tr("Use trusted SOCKS5 UDP. Password encrypted on device. No direct fallback."));
         return;
     }
     m_proxyHint->setText(direct ? tr("Connect directly to Telegram without a proxy.")
@@ -1698,7 +1698,10 @@ void S60Ui::saveProxy()
             m_proxyHint->setText(error);
             return;
         }
-        m_app->saveProxy(true, host, port, user, pass, mt ? 1 : 0, secret);
+        if (!m_app->saveProxy(true, host, port, user, pass, mt ? 1 : 0, secret)) {
+            m_proxyHint->setText(tr("Could not securely save the proxy."));
+            return;
+        }
     }
     closeProxy();
 }

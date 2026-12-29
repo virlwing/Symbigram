@@ -47,8 +47,8 @@ Page {
             // A whole link left in the Secret field is almost certainly meant as one.
             if (app.applyProxyLink(secretField.text)) { pageStack.pop(); return }
         }
-        app.saveProxy(true, hostField.text, portField.text, userField.text, passField.text,
-                      page.kind, secretField.text)
+        if (!app.saveProxy(true, hostField.text, portField.text, userField.text, passField.text,
+                      page.kind, secretField.text)) return
         pageStack.pop()
     }
 
@@ -143,6 +143,7 @@ Page {
             Label { visible: page.kind == 1; text: qsTr("Secret"); color: "white"; font.pixelSize: platformStyle.fontSizeSmall }
             TextField {
                 id: secretField
+                echoMode: TextInput.Password
                 visible: page.kind == 1
                 width: parent.width
                 placeholderText: qsTr("hex or base64, from the proxy link")

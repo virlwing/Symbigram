@@ -43,8 +43,7 @@ rem Installer wrapper is not built (its online Qt Quick Components resource no l
 rem Back to a bare self-sign: the capability list is again user-grantable only, so this
 rem installs on ANY phone and upgrades an existing install in place. (Certificate signing
 rem was needed only while the app declared WriteDeviceData for the platform image picker,
-rem which is gone - see src/app/imagepicker.h. cert/ is kept should a system capability be
-rem needed again.)
+rem which is gone - see src/app/imagepicker.h. The X6 signing identity is kept outside Git.)
 call createpackage.bat Symbigram_template.pkg release-armv5
 if errorlevel 1 exit /b 1
 

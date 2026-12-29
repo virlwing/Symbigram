@@ -1,6 +1,7 @@
 // Symbigram - a Telegram client for Symbian Anna/Belle.
 // Copyright (C) 2026 - GPL-3.0-or-later, see LICENSE.
 #include "appcontroller.h"
+#include "proxyvault.h"
 #include "chatsmodel.h"
 #include "messagesmodel.h"
 #include "emojitext.h"
@@ -104,11 +105,9 @@ namespace
     const char *const KeyProxyHost = "proxy/host";
     const char *const KeyProxyPort = "proxy/port";
     const char *const KeyProxyUser = "proxy/user";
-    const char *const KeyProxyPass = "proxy/pass";
     // 0 = SOCKS5, 1 = MTProto proxy. The two share host/port; MTProto uses a secret instead of
     // a username and password.
     const char *const KeyProxyKind = "proxy/kind";
-    const char *const KeyProxySecret = "proxy/secret";
     const int ReconnectMinMs = 5000;
     const int ReconnectMaxMs = 60000;
     // An MTProto proxy is often busy rather than broken: it refuses one connection and takes the
@@ -130,6 +129,7 @@ AppController::AppController(QObject *parent)
       m_state(QLatin1String("starting")), m_busy(false), m_networkPending(false), m_wantOnline(false), m_everOnline(false),
       m_reconnectDelay(ReconnectMinMs), m_reconnectTries(0), m_checkingPassword(false), m_loginMethod(QLatin1String("qr")), m_codeBusy(false), m_foreground(true)
 {
+    m_proxyReadable = ProxyVault::load(m_settings, ProxyVault::Chat, m_proxyCredential);
     m_session = new TelegramSession(this);
     ClientInfo info;
     info.apiId = TG_API_ID;
@@ -876,9 +876,9 @@ bool AppController::proxyEnabled() const { return m_settings.value(QLatin1String
 QString AppController::proxyHost() const { return m_settings.value(QLatin1String(KeyProxyHost)).toString(); }
 QString AppController::proxyPort() const { return m_settings.value(QLatin1String(KeyProxyPort)).toString(); }
 QString AppController::proxyUser() const { return m_settings.value(QLatin1String(KeyProxyUser)).toString(); }
-QString AppController::proxyPass() const { return m_settings.value(QLatin1String(KeyProxyPass)).toString(); }
+QString AppController::proxyPass() const { return proxyKind() == 0 ? m_proxyCredential : QString(); }
 int AppController::proxyKind() const { return m_settings.value(QLatin1String(KeyProxyKind), 0).toInt(); }
-QString AppController::proxySecret() const { return m_settings.value(QLatin1String(KeyProxySecret)).toString(); }
+QString AppController::proxySecret() const { return proxyKind() == 1 ? m_proxyCredential : QString(); }
 
 QByteArray AppController::decodeProxySecret(const QString &text)
 {
@@ -931,18 +931,20 @@ QString AppController::proxyValidationError(const QString &host, const QString &
     return QString();
 }
 
-void AppController::saveProxy(bool enabled, const QString &host, const QString &port, const QString &user,
+bool AppController::saveProxy(bool enabled, const QString &host, const QString &port, const QString &user,
                              const QString &pass, int kind, const QString &secret)
 {
-    m_settings.setValue(QLatin1String(KeyProxyEnabled), enabled);
-    m_settings.setValue(QLatin1String(KeyProxyHost), host.trimmed());
-    m_settings.setValue(QLatin1String(KeyProxyPort), port.trimmed());
-    m_settings.setValue(QLatin1String(KeyProxyUser), user);
-    m_settings.setValue(QLatin1String(KeyProxyPass), pass);
-    m_settings.setValue(QLatin1String(KeyProxyKind), kind);
-    m_settings.setValue(QLatin1String(KeyProxySecret), secret.trimmed());
+    const QString value = kind == 1 ? secret.trimmed() : pass;
+    if (!ProxyVault::save(m_settings, ProxyVault::Chat, enabled, host.trimmed(),
+                          port.trimmed(), kind == 1 ? QString() : user, kind, value)) {
+        setNotice(tr("Could not securely save the proxy."));
+        return false;
+    }
+    m_proxyCredential = value;
+    m_proxyReadable = true;
     applyProxy();
     emit settingsChanged();
+    return true;
 }
 
 bool AppController::parseProxyLink(const QString &link, QString *error)
@@ -1001,8 +1003,7 @@ bool AppController::applyProxyLink(const QString &link)
     // The Settings route: the user is already in the proxy dialog, so this applies at once.
     QString error;
     if (!parseProxyLink(link, &error)) { setNotice(error); return false; }
-    acceptProxyLink();
-    return true;
+    return acceptProxyLink();
 }
 
 bool AppController::offerProxyLink(const QString &link)
@@ -1016,12 +1017,16 @@ bool AppController::offerProxyLink(const QString &link)
     return true;
 }
 
-void AppController::acceptProxyLink()
+bool AppController::acceptProxyLink()
 {
-    if (m_pendingProxyServer.isEmpty()) return;
-    saveProxy(true, m_pendingProxyServer, m_pendingProxyPort, m_pendingProxyUser, m_pendingProxyPass,
-              m_pendingProxyMtproto ? 1 : 0, m_pendingProxySecret);
+    if (m_pendingProxyServer.isEmpty()) return false;
+    if (!saveProxy(true, m_pendingProxyServer, m_pendingProxyPort, m_pendingProxyUser, m_pendingProxyPass,
+              m_pendingProxyMtproto ? 1 : 0, m_pendingProxySecret)) return false;
     setNotice(tr("Proxy set to %1:%2.").arg(m_pendingProxyServer, m_pendingProxyPort));
+    m_pendingProxyPass.clear();
+    m_pendingProxySecret.clear();
+    m_pendingProxyServer.clear();
+    return true;
 }
 
 void AppController::setProxyEnabled(bool on)
@@ -1168,6 +1173,13 @@ void AppController::continueStart()
 
 void AppController::connectSession()
 {
+    if (proxyEnabled() && !m_proxyReadable) {
+        setBusy(false);
+        const QString message = tr("Re-enter your proxy credentials in Settings.");
+        onLoginError(message);
+        setNotice(message);
+        return;
+    }
     setBusy(true);
     m_session->connectToServer();
     emit loginChanged();

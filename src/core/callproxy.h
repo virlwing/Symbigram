@@ -10,9 +10,9 @@
 template<class Client> class S60Stream;
 
 struct CallProxySettings {
-    bool enabled;
+    bool enabled, credentialsValid;
     QString host, port, user, password;
-    CallProxySettings() : enabled(false) {}
+    CallProxySettings() : enabled(false), credentialsValid(true) {}
     static CallProxySettings load();
     bool save() const;
 };

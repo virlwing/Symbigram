@@ -37,3 +37,11 @@ Symbigram_installer_unsigned.sis
 Symbigram_unsigned.sis
 build.log
 shots/
+
+# Local signing inputs and macOS metadata
+.DS_Store
+.symbigram-signing/
+/cert/*.key
+/cert/*.pem
+/cert/*.p12
+/cert/*.pfx
