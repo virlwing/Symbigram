@@ -125,7 +125,7 @@ AppController::AppController(QObject *parent)
     : QObject(parent),
       m_settings(QLatin1String("Symbigram"), QLatin1String("Symbigram")),
       m_netMgr(0), m_netSession(0), m_view(0), m_linkMsgId(0), m_pendingProxyMtproto(false),
-      m_state(QLatin1String("starting")), m_busy(false), m_wantOnline(false), m_everOnline(false),
+      m_state(QLatin1String("starting")), m_busy(false), m_networkPending(false), m_wantOnline(false), m_everOnline(false),
       m_reconnectDelay(ReconnectMinMs), m_reconnectTries(0), m_checkingPassword(false), m_loginMethod(QLatin1String("qr")), m_codeBusy(false), m_foreground(true)
 {
     m_session = new TelegramSession(this);
@@ -377,7 +377,12 @@ QString AppController::loginStatus() const
 {
     if (m_state != QLatin1String("login")) return QString();
     switch (m_session->state()) {
-    case TelegramSession::Disconnected: return tr("Not connected.");
+    case TelegramSession::Disconnected:
+#ifdef SGM_S60V5
+        if (m_networkPending) return tr("Opening network connection...");
+        if (!m_wantOnline) return tr("Enter your phone number, with the country code, to get a code.");
+#endif
+        return tr("Not connected.");
     case TelegramSession::Connecting: return m_session->isSignedIn() ? tr("Connecting...") : tr("Connecting and creating the encryption key...");
     case TelegramSession::LoggingIn:
         if (m_checkingPassword) return tr("Checking the password (this takes a few seconds)...");
@@ -1035,7 +1040,22 @@ QString AppController::effectiveLanguage(const QSettings &settings)
 
 void AppController::start()
 {
+#ifdef SGM_S60V5
+    // Phone login needs no QR token. Do not start the bearer monitor until
+    // the user requests a code. Some S60 connection monitors never return.
+    if (!m_session->isSignedIn()) {
+        setState(QLatin1String("login"));
+        return;
+    }
+#endif
     setState(QLatin1String("starting"));
+    openNetwork();
+}
+
+void AppController::openNetwork()
+{
+    if (m_netMgr) return;
+    m_networkPending = true;
     setBusy(true);
     // On the phone a socket without an open QNetworkSession either fails or prompts for an
     // access point every time. Open the default configuration once, up front.
@@ -1083,9 +1103,8 @@ void AppController::onNetworkError()
 
 void AppController::continueStart()
 {
-    static bool started = false;
-    if (started) return;
-    started = true;
+    if (!m_networkPending) return;
+    m_networkPending = false;
 
     if (m_session->isSignedIn()) {
         setState(QLatin1String("ready"));
@@ -1143,7 +1162,7 @@ void AppController::onSessionDisconnected(const QString &reason)
 void AppController::onReconnectTimer()
 {
 #ifdef SGM_S60V5
-    if (m_state == QLatin1String("starting")) {
+    if (m_networkPending) {
         continueStart();
         return;
     }
@@ -1274,6 +1293,20 @@ void AppController::sendLoginCode(const QString &phone)
     m_loginError.clear();
     m_codeBusy = true;
     emit loginChanged();
+#ifdef SGM_S60V5
+    if (m_session->state() != TelegramSession::LoggingIn) {
+        // Queue only a validated request. startLogin() consumes it once the
+        // transport is ready, just as it does after a datacenter migration.
+        if (!m_session->preparePhoneLogin(phone)) return;
+        m_wantOnline = true;
+        m_reconnect->stop();
+        if (!m_netMgr) openNetwork();
+        else if (!m_networkPending && m_session->state() == TelegramSession::Disconnected)
+            connectSession();
+        emit loginChanged();
+        return;
+    }
+#endif
     m_session->startPhoneLogin(phone);
 }
 

@@ -449,9 +449,13 @@ void TelegramSession::sendPhoneCode()
 
 void TelegramSession::startPhoneLogin(const QString &phone)
 {
-    if (m_state != LoggingIn) return;
+    if (m_state == LoggingIn && preparePhoneLogin(phone)) sendPhoneCode();
+}
+
+bool TelegramSession::preparePhoneLogin(const QString &phone)
+{
     QString digits = TgApi::normalisePhone(phone);
-    if (digits.size() < 5) { emit loginError(tr("Enter a valid phone number, with the country code.")); return; }
+    if (digits.size() < 5) { emit loginError(tr("Enter a valid phone number, with the country code.")); return false; }
     m_qrPoll->stop();
     if (m_moved) { m_moved->deleteLater(); m_moved = 0; }   // drop any QR migration in flight
     m_loginPhone = digits;
@@ -460,7 +464,7 @@ void TelegramSession::startPhoneLogin(const QString &phone)
     m_phoneCodeHash.clear();
     m_qrUrl.clear();
     emit qrChanged();
-    sendPhoneCode();
+    return true;
 }
 
 void TelegramSession::submitCode(const QString &code)

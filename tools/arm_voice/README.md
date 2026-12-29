@@ -12,6 +12,25 @@ test SIS and reuses its unchanged resources and metadata with the newly built
 EXE and local test certificate. Keep the template and local signing inputs
 available. This is a local test build only.
 
+## Signed-out X6 startup test
+
+The S60 phone form now opens before network setup. Only a locally validated
+phone request starts the bearer session on a fresh signed-out launch. A
+stored signed-in session retains the previous network startup path.
+
+On EKA2L1 c41ac5764 (X6-00 RM-559), the login form appeared twice. The
+phone field accepted a digit, Send code rejected that invalid input locally,
+and Quit returned to the launcher. No access violation was logged during
+these checks. Valid-number submission, server connectivity and authenticated
+startup remain untested. The earlier network fault could still occur there.
+
+- Local package `Symbigram_1.0.162-login-test-signed.sis` SHA-256
+  `f590d483b89cf9983d94a9bbe2ee1fb977a6868e30fd544e578db18cd9503e89`
+- Build and installed EXE SHA-256
+  `20a0d1c8d1f69df8122ee979cde4b8cb21d4c8d0a689baf310a8ce3434df86a9`
+
+## Previous voice test
+
 - Tested `../emulation/software/Symbigram_1.0.162-voice-test-signed.sis` (SHA-256
   `894a3abd07e779c308619f95ccf36c041a9e52ea69f5d7103ceb7ef8107f6abb`).
 - EKA2L1 c41ac5764 installed it over the same UID on the X6-00 RM-559.

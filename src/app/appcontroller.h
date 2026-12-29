@@ -382,6 +382,7 @@ private:
     void setState(const QString &s);
     void setBusy(bool b);
     void setNotice(const QString &n);
+    void openNetwork();
     void continueStart();
     void connectSession();
     bool appInForeground() const;
@@ -432,6 +433,7 @@ private:
     bool m_pendingProxyMtproto;
     QString m_state;
     bool m_busy;
+    bool m_networkPending;
     QString m_loginError;
     QString m_notice;
     bool m_wantOnline;

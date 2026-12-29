@@ -78,6 +78,7 @@ public:
     QString passwordHint() const { return m_passwordHint; }
     void checkPassword(const QString &password);
     // Phone-number login (alternative to the QR code, for an existing account).
+    bool preparePhoneLogin(const QString &phone);
     void startPhoneLogin(const QString &phone);   ///< request an SMS/app code for this number
     void submitCode(const QString &code);         ///< sign in with the received code
     void resendCode();                            ///< ask for the code again

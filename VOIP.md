@@ -154,9 +154,8 @@ Its results do not establish Telegram interoperability.
    jitter). The S60 `CallMediaBridge` opens HAL UDP/audio and drives it from a 20 ms
    `QTimer`; on an established S60 call `TelegramSession` hands it the V2 packets
    and uses it instead of `CallSignaling` when it can start, otherwise it falls back
-   to signaling-only mode. The voice test SIS reached the connection screen on
-   EKA2L1's X6-00 profile. An emulator access violation prevented further
-   validation. **No live call was placed.** Telegram-provided IPv4 STUN servers are used for
+   to signaling-only mode. The login test SIS reached an interactive phone form twice on
+   EKA2L1's X6-00 profile. A real code request and authentication remain untested. **No live call was placed.** Telegram-provided IPv4 STUN servers are used for
    server-reflexive candidates when present. Standard UDP TURN still needs live
    testing, as do ReflectorPort and RTCP with an official client.
 2. **Call audio I/O.** The HAL rings are driven by the bridge in that path, and the
