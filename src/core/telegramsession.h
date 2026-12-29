@@ -18,6 +18,9 @@
 #include "srp.h"
 #include "tgapi.h"
 #include "tgtypes.h"
+#ifdef SGM_S60V5
+#include "callmediabridge.h"
+#endif
 
 #include <QHash>
 #include <QList>
@@ -30,6 +33,9 @@ class QFile;
 class QTimer;
 
 class TelegramSession : public QObject
+#ifdef SGM_S60V5
+    , public CallMediaSignalingSink
+#endif
 {
     Q_OBJECT
 public:
@@ -201,6 +207,15 @@ public:
     /// Sends one plaintext tgcalls V2 control payload on the established call.
     /// The media layer will use this for InitialSetup/Candidates/NegotiateChannels.
     bool sendCallSignalingData(const QByteArray &payload);
+#ifdef SGM_S60V5
+    /// Sink used by the C89 media bridge: send one already-sealed V2 packet
+    /// and receive its state/failure notifications.
+    bool sendCallMediaSignaling(const QByteArray &packet);
+    void callMediaStateChanged();
+    void callMediaFailed(int error);
+#endif
+    /// True while the S60 call_media session has a live media loop.
+    bool callMediaActive() const;
 
     // -- files --
     /// Fetches an attachment (a photo size, or a document with an empty sizeType) into
@@ -309,6 +324,9 @@ private slots:
     void onLogOutTimeout();
     void onDcConnected();
     void onDcDisconnected(const QString &reason);
+#ifdef SGM_S60V5
+    void onCallMediaFailed();
+#endif
 
 private:
     enum Kind {
@@ -536,6 +554,9 @@ private:
     // voice call (one at a time)
     PhoneCall *m_call;
     CallSignaling *m_callSignaling;
+#ifdef SGM_S60V5
+    CallMediaBridge *m_callMedia;
+#endif
     TgPeer m_pendingCallPeer;             // outgoing call waiting for the DH config
     bool m_callStartPending;
     bool m_callAcceptPending;

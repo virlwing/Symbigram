@@ -36,7 +36,8 @@ HEADERS += \
     src/app/mediacache.h \
     src/app/voiceplayer.h \
     src/app/voicerecorder.h \
-    src/app/piglernotifier.h
+    src/app/piglernotifier.h \
+    src/core/callmediabridge.h
 
 SOURCES += \
     src/s60/main_s60.cpp \
@@ -53,7 +54,8 @@ SOURCES += \
     src/app/voiceplayer.cpp \
     src/app/voicerecorder.cpp \
     src/app/piglernotifier.cpp \
-    src/symbian/halsymbian.cpp
+    src/symbian/halsymbian.cpp \
+    src/core/callmediabridge.cpp
 
 # The built-in translations; no QML resources and no emoji-rich-text artwork are needed by
 # the plain-text message delegate.

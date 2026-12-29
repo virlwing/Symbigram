@@ -1600,6 +1600,11 @@ bool AppController::callEstablished() const
     return c && c->state() == PhoneCall::Established;
 }
 
+bool AppController::callMediaActive() const
+{
+    return m_session->callMediaActive();
+}
+
 QString AppController::callState() const
 {
     const PhoneCall *c = m_session->call();

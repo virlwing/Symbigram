@@ -116,18 +116,20 @@ The call protocol is audio-only: the video flag is zero in `requestCall` and
 
 ## Not implemented yet
 
-1. **Media transport bridge.** The engine and HAL are linked, but there is no C++
-   `CallMedia` session driving them. The controller/ICE/DTLS-SRTP/Opus path is proven
-   by the host tests and the in-memory two-endpoint call test. The C89
-   `engine/call_media.c` session now exists and is host-tested end-to-end with
-   runtime identities, ICE, DTLS-SRTP, SRTP/RTP, Opus and jitter, but the S60 app
-   does not instantiate it yet; the Qt wrapper and TelegramSession wiring are
-   still to be written. TURN and Telegram ReflectorPort are not implemented, and IPv4 host
-   candidates are the only ICE candidates the engine can gather.
-2. **Call audio I/O.** The Symbian HAL has preallocated 20 ms microphone/speaker
-   rings, but no media loop has exercised them. There is no microphone/earpiece route,
-   mute, AEC, proximity handling, or interruption/background behavior. The S60 call
-   screen says explicitly that only call signaling is connected.
+1. **Live media validation.** The C89 `engine/call_media.c` session is host-tested
+   end-to-end (runtime identity, controller, ICE, DTLS-SRTP, SRTP/RTP, Opus and
+   jitter). The S60 `CallMediaBridge` opens HAL UDP/audio and drives it from a 20 ms
+   `QTimer`; on an established S60 call `TelegramSession` hands it the V2 packets
+   and uses it instead of `CallSignaling` when it can start, otherwise it falls back
+   to signaling-only mode. The bridge compiles and links, and the SIS installs and
+   launches, but a **live call has not been placed**: EKA2L1 blocks at login and no
+   real X6/account was available. TURN and Telegram ReflectorPort are not
+   implemented, and IPv4 host candidates are the only ICE candidates the engine can
+   gather.
+2. **Call audio I/O.** The HAL rings are now driven by the bridge in that live path,
+   but no live call has exercised them. There is no microphone/earpiece route
+   selection, mute, AEC, proximity handling, or interruption/background behavior.
+   The S60 call screen shows audio as connected only when the media loop is active.
 3. **S60 UI feature coverage.** Message bodies are plain text with media
    labels; attachments, rich text/links, emoji artwork and media playback are
    not rendered. QR login is not exposed on S60; the app uses phone login.
@@ -137,10 +139,9 @@ The call protocol is audio-only: the video flag is zero in `requestCall` and
 
 ## Next sensible steps
 
-- Add the `CallMedia` bridge that uses the per-call identity generator, local
-  candidates, the controller, ICE, DTLS/SRTP, RTP/RTCP and the 20 ms Opus loop, and
-  connect it to `TelegramSession` and the already-linked HAL. Then add
-  TURN/ReflectorPort connectivity.
+- Validate the already-compiled S60 `CallMediaBridge` on a real call: complete
+  login, place a call to a second account, check audio both ways, and measure CPU,
+  memory and latency on the X6. Then add TURN/ReflectorPort connectivity and RTCP.
 - Exercise the S60 frontend on a real X6 or an emulator with working S60v5
   virtual-keyboard support, then measure memory against the 128 MB device.
 - Render attachments and rich message text in the S60 delegates.

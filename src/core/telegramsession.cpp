@@ -44,6 +44,9 @@ TelegramSession::TelegramSession(QObject *parent)
       m_call(0), m_callSignaling(0), m_callStartPending(false), m_callAcceptPending(false),
       m_callDiscardPending(false), m_callDiscardBusy(false)
 {
+#ifdef SGM_S60V5
+    m_callMedia = 0;
+#endif
     m_client = new MtprotoClient(this);
     connect(m_client, SIGNAL(connected()), this, SLOT(onConnected()));
     connect(m_client, SIGNAL(disconnected(QString)), this, SLOT(onDisconnected(QString)));
@@ -70,6 +73,10 @@ TelegramSession::~TelegramSession()
     m_callDiscardPending = false;
     delete m_callSignaling;
     m_callSignaling = 0;
+#ifdef SGM_S60V5
+    delete m_callMedia;
+    m_callMedia = 0;
+#endif
     delete m_call;
     m_call = 0;
     if (m_srp) { m_srp->wait(); delete m_srp; }
@@ -2206,6 +2213,13 @@ void TelegramSession::applyUpdate(const TlObject &u)
                      .arg(u.longOr("phone_call_id")));
             break;
         }
+#ifdef SGM_S60V5
+        if (m_callMedia != 0 && m_callMedia->isActive()) {
+            if (!m_callMedia->handleSignaling(u.bytes("data")))
+                emit log(QLatin1String("call: media signaling rejected a packet"));
+            break;
+        }
+#endif
         if (!m_callSignaling || !m_callSignaling->isReady()) {
             emit log(QLatin1String("call: signaling data before the call key was ready"));
             break;
@@ -2961,6 +2975,42 @@ bool TelegramSession::sendCallSignalingData(const QByteArray &payload)
     return true;
 }
 
+#ifdef SGM_S60V5
+bool TelegramSession::sendCallMediaSignaling(const QByteArray &packet)
+{
+    if (!m_call || m_call->state() != PhoneCall::Established) return false;
+    if (!m_callMedia || !m_callMedia->isActive()) return false;
+    send(SendCallSignalingData, TgApi::phoneSendSignalingData(m_call->callId(),
+                                                              m_call->accessHash(), packet));
+    return true;
+}
+
+void TelegramSession::callMediaStateChanged()
+{
+    emit callStateChanged();
+}
+
+void TelegramSession::callMediaFailed(int error)
+{
+    emit log(QString::fromLatin1("call: media engine failed (%1)").arg(error));
+    QTimer::singleShot(0, this, SLOT(onCallMediaFailed()));
+}
+
+void TelegramSession::onCallMediaFailed()
+{
+    if (m_call && m_callMedia) discardCurrentCall(false);
+}
+#endif
+
+bool TelegramSession::callMediaActive() const
+{
+#ifdef SGM_S60V5
+    return m_callMedia != 0 && m_callMedia->mediaActive();
+#else
+    return false;
+#endif
+}
+
 void TelegramSession::discardCurrentCall(bool busy)
 {
     if (!m_call) return;
@@ -2987,6 +3037,10 @@ void TelegramSession::clearCurrentCall(const QString &reason, bool tellUser)
     const bool had = m_call != 0 || m_callStartPending || m_callAcceptPending;
     delete m_callSignaling;
     m_callSignaling = 0;
+#ifdef SGM_S60V5
+    delete m_callMedia;
+    m_callMedia = 0;
+#endif
     delete m_call;
     m_call = 0;
     m_callStartPending = false;
@@ -3123,8 +3177,23 @@ void TelegramSession::handlePhoneCall(const TlObject &o)
         // The handshake is done: every further signaling exchange is encrypted
         // with the same 256-byte key (tgcalls V2 EncryptedConnection).
         delete m_callSignaling;
+        m_callSignaling = 0;
+#ifdef SGM_S60V5
+        delete m_callMedia;
+        m_callMedia = new CallMediaBridge(this, this);
+        if (!m_callMedia->start(m_call->key(), m_call->role() == PhoneCall::Caller)) {
+            emit log(QLatin1String("call: media bridge unavailable, using signaling only"));
+            delete m_callMedia;
+            m_callMedia = 0;
+            m_callSignaling = new CallSignaling;
+            m_callSignaling->init(m_call->key(), m_call->role() == PhoneCall::Caller);
+        } else {
+            emit log(QLatin1String("call: media bridge started"));
+        }
+#else
         m_callSignaling = new CallSignaling;
         m_callSignaling->init(m_call->key(), m_call->role() == PhoneCall::Caller);
+#endif
         emit log(QString::fromLatin1("call: established with %1 connection(s)").arg(conns.size()));
         emit callStateChanged();
         break;

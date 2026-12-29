@@ -1612,8 +1612,10 @@ void S60Ui::paintCalls(QPainter &p)
     }
 
     const int noteY = height() - m_softH - 56 - 28;
-    drawElided(p, QRect(16, noteY, w - 32, 20),
-               tr("Call signaling only - audio is not connected yet."), uiFont(11),
+    const QString note = m_app->callMediaActive()
+        ? tr("Encrypted voice - 16 kHz Opus")
+        : tr("Call signaling only - audio is not connected yet.");
+    drawElided(p, QRect(16, noteY, w - 32, 20), note, uiFont(11),
                m_theme.subtle, Qt::AlignHCenter | Qt::AlignVCenter);
 }
 

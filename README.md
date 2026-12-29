@@ -37,14 +37,16 @@ https://ovi.wunderwungiel.pl/item/708 (as of 17 October 2026 the version there i
 - `src/core/` - the protocol, pure QtCore + QtNetwork, shared with the desktop harness:
   - `tl*` - TL serialisation; `tlobject` walks the generated schema table
     (`tlschema_data.cpp`, layer 228, from `tools/generate-schema.py`) so no parser is written by hand.
-  - `bigint`, `sha2`, `aes` (AES-256 IGE), `random`, `inflate` - what Qt 4.7 does not provide.
+  - `bigint`, `sha2`, `aesctr` (AES-256 IGE + CTR), `random`, `inflate` - what Qt 4.7 does not provide.
   - `telegramservers` (RSA keys, datacenters), `dh` (pq factoring, safe-prime checks),
     `authkeyhandshake` (the DH exchange, heavy arithmetic in a thread), `mtprotosession`
     (MTProto 2.0 encryption), `mtprototransport` (intermediate framing over QTcpSocket),
     `mtprotoclient` (requests, containers, salts, clock, pings, updates).
   - `tgapi` (request builders, response readers, the users/chats cache), `srp` (two-step
     verification), `qrcode` (the QR encoder), `telegramsession` (login flow, dialogs,
-    history, sending, the update stream with pts tracking, the stored session).
+    history, sending, the update stream with pts tracking, the stored session),
+    `callsignaling` (V2 encrypted control channel) and, on S60,
+    `callmediabridge` (the Qt/Symbian wrapper around the engine `call_media` session).
 - `src/app/` - `AppController` (network session, reconnection, settings, notifications),
   `ChatsModel`, `MessagesModel`, `Notifier`, `QrImageProvider`.
 - `qml/` - Login (QR / password), Chats, Chat, Settings, About pages.
@@ -58,8 +60,8 @@ https://ovi.wunderwungiel.pl/item/708 (as of 17 October 2026 the version there i
   ICE agent, a V2-to-ICE-to-DTLS integration test, a simulated HAL and host
   tests. It is vendored and linked into the S60 target, and the S60
   `CallSignaling` uses its C89 `call_control` channel. The QML/CLI targets do
-  not link it; the C++ media bridge (identity, ICE, DTLS, SRTP and Opus loop) is
-  still to come.
+  not link it. The S60 target has a Qt/Symbian bridge (`src/core/callmediabridge.*`)
+  that opens UDP/audio and drives the engine session; live-call validation remains.
 - `tools/symbigram-cli/` - console harness: crypto self test, QR dump, and a live session
   driven by commands from `sgm-cmd.txt`; the way the protocol was verified against Telegram.
 
