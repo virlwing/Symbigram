@@ -68,16 +68,23 @@ namespace
             for (int j = 0; j < 4; ++j) a.ip[j] = quint8(v >> (24-8*j));
             if (reflectorEntry(c)) {
                 const int rank = ids.indexOf(c.id) + 1;
-                if (rank > 255 || (out.reflectorId && out.reflectorId <= unsigned(rank))) continue;
+                if (rank < 1 || rank > 255) continue;
                 QByteArray tag = c.peerTag;
                 if (c.kind == TgCallConnection::WebRtc) {
                     if (c.password.size() != 32) continue;
                     tag = QByteArray::fromHex(c.password.toLatin1());
                 }
                 if (tag.size() != 16) continue;
-                out.reflectorId = unsigned(rank);
-                out.reflector = a;
-                out.peerTag = tag;
+                CallReflector relay;
+                relay.id = unsigned(rank);
+                relay.address = a;
+                relay.peerTag = tag;
+                int at = 0;
+                while (at < out.reflectors.size() && out.reflectors.at(at).id < relay.id) ++at;
+                if (at < out.reflectors.size() && out.reflectors.at(at).id == relay.id) continue;
+                if (at >= CALL_MAX_REFLECTORS) continue;
+                out.reflectors.insert(at, relay);
+                if (out.reflectors.size() > CALL_MAX_REFLECTORS) out.reflectors.removeLast();
                 continue;
             }
             if (c.stun && !out.hasStun) {
@@ -3070,7 +3077,7 @@ void TelegramSession::callMediaFailed(int error)
 
 void TelegramSession::onCallMediaFailed()
 {
-    if (m_call && m_callMedia) discardCurrentCall(false);
+    if (m_call && m_callMedia && m_callMedia->failed()) discardCurrentCall(false);
 }
 #endif
 
@@ -3087,6 +3094,7 @@ int TelegramSession::voiceDuration() const
 QString TelegramSession::callMediaStatus() const
 {
 #ifdef SGM_S60V5
+    if (!m_call) return m_lastVoiceStatus;
     if (m_callMedia) return m_callMedia->statusText();
 #endif
     return tr("Voice setup unavailable");
@@ -3144,6 +3152,8 @@ void TelegramSession::clearCurrentCall(const QString &reason, bool tellUser)
     delete m_callSignaling;
     m_callSignaling = 0;
 #ifdef SGM_S60V5
+    if (m_callMedia) m_lastVoiceStatus = m_callMedia->summary();
+    else if (had) m_lastVoiceStatus.clear();
     delete m_callMedia;
     m_callMedia = 0;
     m_voiceStarted = 0;

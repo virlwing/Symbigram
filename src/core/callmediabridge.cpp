@@ -98,10 +98,13 @@ bool CallMediaBridge::start(const QByteArray &key, bool isCaller,
     if (servers.hasTurn)
         (void)call_media_set_turn_server(m_media, &servers.turn,
                                          servers.username.constData(), servers.password.constData());
-    if (servers.reflectorId && servers.peerTag.size() == 16)
-        (void)call_media_set_reflector(m_media, &servers.reflector, servers.reflectorId,
-                         reinterpret_cast<const hal_u8 *>(servers.peerTag.constData()));
-    if (!direct && !m_media->turn.enabled && !m_media->reflector.id) {
+    for (int index = 0; index < servers.reflectors.size(); ++index) {
+        const CallReflector &relay = servers.reflectors.at(index);
+        if (relay.peerTag.size() == 16)
+            (void)call_media_set_reflector(m_media, &relay.address, relay.id,
+                             reinterpret_cast<const hal_u8 *>(relay.peerTag.constData()));
+    }
+    if (!direct && !m_media->turn.enabled && !m_media->reflector_count) {
         stop();
         return false;
     }
@@ -117,6 +120,7 @@ bool CallMediaBridge::start(const QByteArray &key, bool isCaller,
     m_timer = new QTimer(this);
     connect(m_timer, SIGNAL(timeout()), this, SLOT(onTick()));
     m_timer->start(20);
+    m_failureSummary.clear();
     m_failed = false;
     m_error = HAL_OK;
     return true;
@@ -153,15 +157,45 @@ bool CallMediaBridge::mediaActive() const
 
 QString CallMediaBridge::statusText() const
 {
-    if (!m_active) return QLatin1String("Call signaling only");
-    if (m_media == 0) return QLatin1String("Call signaling only");
-    if (call_media_has_failed(m_media)) return QLatin1String("Call signaling only");
+    if (!m_active || !m_media) return QLatin1String("Call signaling only");
+
     if (mediaActive()) return QLatin1String("Encrypted voice");
     if (m_media->dtls_done) return QLatin1String("Securing audio...");
     if (m_media->ice_selected_seen) return tr("Securing voice...");
     if (!m_media->ctrl.remote_setup_known) return tr("Waiting for voice setup...");
-    if (m_media->relay_only) return tr("Connecting via relay...");
+    if (m_media->relay_only) {
+        int ready = 0, matched = 0;
+        for (int i = 0; i < m_media->reflector_count; ++i) {
+            const reflector_port &r = m_media->reflectors[i];
+            if (r.ready) ++ready;
+            if (r.ready && r.have_peer) ++matched;
+        }
+        if (m_media->turn.allocated) return tr("Checking TURN path");
+        if (!ready) return tr("Waiting for relay replies");
+        if (!matched) return tr("Waiting for peer relay");
+        return tr("Checking relay connection");
+    }
     return QLatin1String("Connecting media...");
+}
+
+QString CallMediaBridge::summary() const
+{
+    if (!m_media) return m_failureSummary;
+    int replies = 0, peers = 0;
+    for (int i = 0; i < m_media->reflector_count; ++i) {
+        const reflector_port &r = m_media->reflectors[i];
+        if (r.ready) ++replies;
+        if (r.have_peer) ++peers;
+    }
+    QString result = statusText();
+    if (m_media->reflector_count)
+        result += tr("\nRelays replied %1/%2, peer matches %3")
+                .arg(replies).arg(m_media->reflector_count).arg(peers);
+    if (m_media->media_started)
+        result += tr("\nAudio packets sent %1, received %2")
+                .arg(m_media->frames_sent).arg(m_media->rtp_received);
+    if (m_error != HAL_OK) result += tr("\nMedia error %1").arg(m_error);
+    return result;
 }
 
 bool CallMediaBridge::handleSignaling(const QByteArray &packet)
@@ -181,6 +215,7 @@ void CallMediaBridge::onTick()
     if (rc != HAL_OK || call_media_has_failed(m_media)) {
         m_error = rc != HAL_OK ? rc : call_media_last_error(m_media);
         m_failed = true;
+        m_failureSummary = summary();
         int error = m_error;
         stop();
         if (m_sink != 0) m_sink->callMediaFailed(error);

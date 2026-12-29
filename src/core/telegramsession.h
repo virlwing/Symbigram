@@ -564,6 +564,7 @@ private:
 #ifdef SGM_S60V5
     CallMediaBridge *m_callMedia;
     int m_voiceStarted;
+    QString m_lastVoiceStatus;
 #endif
     TgPeer m_pendingCallPeer;             // outgoing call waiting for the DH config
     bool m_callStartPending;

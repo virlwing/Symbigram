@@ -1919,8 +1919,10 @@ void S60Ui::paintCalls(QPainter &p)
     const int top = m_topH;
     const int bottom = height() - m_softH;
     if (!m_app->callActive()) {
-        drawEmptyState(p, QRect(0, top, w, bottom - top), tr("No calls"),
-                       tr("Call history isn't available yet."), m_theme);
+        const QString last = m_app->callMediaStatus();
+        drawEmptyState(p, QRect(0, top, w, bottom - top),
+                       last.isEmpty() ? tr("No calls") : tr("Last call"),
+                       last.isEmpty() ? tr("Call history isn't available yet.") : last, m_theme);
         return;
     }
 

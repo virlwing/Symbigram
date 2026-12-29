@@ -92,23 +92,25 @@ static int ice_send(void *user, const hal_addr *to, const void *data, hal_size l
     return m->io.udp_send(m->io.ctx, to, data, len);
 }
 
-enum { DIRECT = 0, CONSUMED = 1, TURN = 2, REFLECTOR = 3 };
+enum { DIRECT = 0, CONSUMED = 1, TURN = 2, REFLECTOR = REFLECTOR_ROUTE_BASE };
 
 static int active_route(call_media *m)
 {
-    if (m->reflector.ice.selected) return REFLECTOR;
+    int i;
+    for (i = 0; i < m->reflector_count; ++i)
+        if (m->reflectors[i].ice.selected) return REFLECTOR + i;
     return m->turn.selected ? TURN : DIRECT;
 }
 
 static ice_agent *agent_for(call_media *m, int route)
 {
-    if (route == REFLECTOR) return &m->reflector.ice;
+    if (route >= REFLECTOR) return &m->reflectors[route - REFLECTOR].ice;
     return route == TURN ? &m->turn.ice : &m->ice;
 }
 
 static ice_agent_send_fn sender_for(int route)
 {
-    if (route == REFLECTOR) return reflector_send;
+    if (route >= REFLECTOR) return reflector_send;
     return route == TURN ? turn_send : ice_send;
 }
 
@@ -201,7 +203,7 @@ static int send_srflx_candidate(call_media *m)
 
 static int apply_pending(call_media *m)
 {
-    int rc;
+    int rc, i;
 
     if (!m->ctrl.remote_setup_known) return HAL_OK;
     if (!m->ice_remote_set) {
@@ -209,8 +211,8 @@ static int apply_pending(call_media *m)
         if (rc != HAL_OK) return fail(m, rc);
         if (m->turn.enabled)
             ice_agent_set_remote(&m->turn.ice, m->ctrl.remote_ufrag, m->ctrl.remote_pwd);
-        if (m->reflector.id)
-            ice_agent_set_remote(&m->reflector.ice, m->ctrl.remote_ufrag, m->ctrl.remote_pwd);
+        for (i = 0; i < m->reflector_count; ++i)
+            ice_agent_set_remote(&m->reflectors[i].ice, m->ctrl.remote_ufrag, m->ctrl.remote_pwd);
         m->ice_remote_set = 1;
     }
     while (m->remote_candidate_count > 0u) {
@@ -225,8 +227,9 @@ static int apply_pending(call_media *m)
         }
         m->remote_candidate_count--;
         if (strstr(sdp, " reflector-")) {
-            if (reflector_candidate(&m->reflector, sdp) != HAL_OK)
-                m->remote_candidates_dropped++;
+            for (i = 0; i < m->reflector_count; ++i)
+                if (reflector_candidate(&m->reflectors[i], sdp) == HAL_OK) break;
+            if (i == m->reflector_count) m->remote_candidates_dropped++;
             continue;
         }
         rc = ice_candidate_parse(sdp, &candidate);
@@ -250,7 +253,7 @@ static int apply_pending(call_media *m)
 static void note_ice_selected(call_media *m)
 {
     if (!m->ice_selected_seen &&
-        (m->ice.selected || m->turn.ice.selected || m->reflector.ice.selected)) {
+        (m->ice.selected || m->turn.ice.selected || active_route(m) >= REFLECTOR)) {
         m->turn.selected = m->turn.ice.selected;
         m->ice_selected_seen = 1;
         emit_event(m, CALL_MEDIA_EVENT_ICE_SELECTED, 0);
@@ -715,8 +718,12 @@ int call_media_tick(call_media *m, hal_u32 now_ms)
     if (rc != HAL_OK) return fail(m, rc);
     rc = reflector_poll(m, now_ms);
     if (rc != HAL_OK) return fail(m, rc);
-    if (m->relay_only && (!m->turn.enabled || m->turn.failed) &&
-        (!m->reflector.id || m->reflector.failed)) return fail(m, HAL_ERR_TIMEOUT);
+    if (m->relay_only && (!m->turn.enabled || m->turn.failed)) {
+        int i;
+        for (i = 0; i < m->reflector_count; ++i)
+            if (!m->reflectors[i].failed) break;
+        if (i == m->reflector_count) return fail(m, HAL_ERR_TIMEOUT);
+    }
     if (!m->relay_only && active_route(m) == DIRECT)
         rc = ice_agent_poll(&m->ice, now_ms, ice_send, m);
     if (rc != HAL_OK) return fail(m, rc);

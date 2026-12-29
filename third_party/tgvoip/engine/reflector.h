@@ -2,10 +2,13 @@
 #ifndef TGVOIP_REFLECTOR_H
 #define TGVOIP_REFLECTOR_H
 #include "ice_agent.h"
+#define CALL_MAX_REFLECTORS 4
+#define REFLECTOR_ROUTE_BASE 3
+
 typedef struct reflector_port {
     ice_agent ice;
     hal_addr server;
-    hal_u8 tag[16], remote[4], wire[2076];
+    hal_u8 tag[16], remote[4];
     hal_u32 next, check_at;
     unsigned int id, attempts;
     int ready, advertised, failed, have_peer;

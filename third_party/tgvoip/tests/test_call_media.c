@@ -191,6 +191,7 @@ static int udp_send(void *ctx, const hal_addr *to, const void *data, hal_size le
     endpoint *e = (endpoint *)ctx;
 
     if (relay_mode == 2) {
+        if (to->port == 598 && !memcmp(to->ip, server.ip, 4u)) return HAL_OK;
         if (to->port != server.port || memcmp(to->ip, server.ip, 4u)) {
             blocked++;
             return HAL_ERR_IO;
@@ -402,14 +403,22 @@ static int run_call(void)
     if (relay_mode == 2) {
         static const hal_u8 tag[16] = {1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16};
         server = stun;
+        server.port = 598;
+        CHECK(call_media_set_reflector(&ep_caller.media, &server, 1, tag) == HAL_OK &&
+              call_media_set_reflector(&ep_callee.media, &server, 1, tag) == HAL_OK,
+              "configure unreachable primary reflector");
+        CHECK(call_media_set_reflector(&ep_caller.media, &server, 2, tag) == HAL_ERR_INVAL,
+              "reject duplicate endpoint");
         server.port = 599;
+        CHECK(call_media_set_reflector(&ep_caller.media, &server, 1, tag) == HAL_ERR_INVAL,
+              "reject duplicate relay id");
         ep_caller.media.relay_only = ep_callee.media.relay_only = 1;
         CHECK(call_media_set_reflector(&ep_caller.media, &server, 3, tag) == HAL_OK &&
               call_media_set_reflector(&ep_callee.media, &server, 3, tag) == HAL_OK,
               "configure reflector");
-        CHECK(reflector_candidate(&ep_caller.media.reflector,
+        CHECK(reflector_candidate(&ep_caller.media.reflectors[1],
               "candidate:4 1 udp 100 reflector-1-42.reflector 599 typ relay") == HAL_ERR_INVAL &&
-              reflector_candidate(&ep_caller.media.reflector,
+              reflector_candidate(&ep_caller.media.reflectors[1],
               "candidate:4 1 udp 100 reflector-3-4294967296.reflector 599 typ relay") == HAL_ERR_INVAL,
               "reject mismatched reflector ID and overflowing tag");
     } else if (relay_mode) {
@@ -457,8 +466,10 @@ static int run_call(void)
         CHECK(!ep_caller.media.local_candidate_sent && !ep_callee.media.local_candidate_sent &&
               !ep_caller.media.gather_attempts && !ep_callee.media.gather_attempts && !blocked,
               "relay-only mode suppresses host signaling, STUN and direct UDP");
+        CHECK(ep_caller.media.reflectors[0].attempts >= 2 &&
+              !ep_caller.media.reflectors[0].advertised, "silent primary is never advertised");
         CHECK(ep_caller.hellos >= 2 && ep_callee.hellos >= 2 &&
-              ep_caller.media.reflector.ice.selected && ep_callee.media.reflector.ice.selected,
+              ep_caller.media.reflectors[1].ice.selected && ep_callee.media.reflectors[1].ice.selected,
               "reflector handshake retries and nomination");
     } else {
         CHECK(ep_caller.media.local_candidate_sent && ep_callee.media.local_candidate_sent,
@@ -546,7 +557,7 @@ static int run_call(void)
     if (relay_mode == 2) {
         hal_u8 invalid[28];
         hal_size size = sizeof(invalid);
-        reflector_port *r = &ep_caller.media.reflector;
+        reflector_port *r = &ep_caller.media.reflectors[1];
         memset(invalid, 0, sizeof(invalid));
         memcpy(invalid, r->tag, 16u);
         memcpy(invalid+16, r->remote, 4u);

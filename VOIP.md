@@ -2,8 +2,7 @@
 
 This tree is based on Symbigram upstream `ff60a9e` and adds call signaling plus a second,
 S60 5th Edition frontend for the Nokia X6-00. The C89 media engine is vendored under
-`third_party/tgvoip/` and is compiled and linked into the S60 target; its media loop is not
-yet driven by the app. This document records what is actually in this tree.
+`third_party/tgvoip/` and runs through CallMediaBridge on S60. This document records what is actually in this tree.
 
 ## Implemented
 
@@ -90,9 +89,9 @@ The call protocol is audio-only: the video flag is zero in `requestCall` and
   app-side AES source was renamed `src/core/aesctr.cpp` so it no longer collides with
   mbedtls `aes.c` as `aes.o`. All 80 active mbedtls sources also passed a cpp.exe
   preflight under the project include paths before the link.
-- The vendored C89 engine's host suite passes 14/14 tests / 541 checks, including
+- The vendored C89 engine's host suite passes 14/14 tests, including
   52 checks for tgcalls V2 InitialSetup, Candidates, MediaState and
-  NegotiateChannels JSON, 17 for runtime-generated ECDSA P-256 call identities, 107 for the call-media session (direct and forced-relay ICE, STUN gathering, DTLS-SRTP, SRTP/RTP, Opus and jitter over host callbacks), 46 for the stateful control channel (gotd-exact
+  NegotiateChannels JSON, 17 for runtime-generated ECDSA P-256 call identities, 111 for the call-media session (direct and forced-relay ICE, STUN gathering, DTLS-SRTP, SRTP/RTP, Opus and jitter over host callbacks), 46 for the stateful control channel (gotd-exact
   sequences/acks, chaining, replay and forged packets), 51 for the two-role
   call-setup controller (setup/candidates/negotiation, remote-offer-first path,
   SSRC capture and ACK draining), 32 for Pion-exact ICE STUN Binding messages,
@@ -130,8 +129,8 @@ RTCP/SRTCP. The published package and older engine test SIS predate them.
 References: [Telegram WebRTC fields](https://core.telegram.org/constructor/phoneConnectionWebrtc),
 [TURN](https://www.rfc-editor.org/rfc/rfc8656.html) and
 [Reflector framing discussion](https://github.com/gotd/td/issues/1757).
-The UDP ReflectorPort implementation supports one random-tag reflector.
-The bridge chooses the lowest eligible IPv4 UDP rank, assuming a one-based
+The UDP ReflectorPort implementation tries up to four IPv4 endpoints during setup.
+The bridge prioritizes lower ranks, assuming a one-based
 ordering of distinct signed reflector IDs, including TCP entries for ranking.
 That mapping still needs validation with a real Telegram client. The port
 uses the shared 12-byte prefix, little-endian random tags, registration
@@ -144,8 +143,16 @@ Reports with SDES CNAME. Reports use relative NTP time, 48 kHz RTP timing,
 packet and payload counts, loss, jitter, LSR and DLSR. Separate replay
 windows and keys protect RTP and RTCP. The SRTCP transform agrees with
 Pion v3.0.12. Transport-wide feedback and full scheduling remain open.
-The test reflector drops the first registration and rejects direct traffic.
-Its results do not establish Telegram interoperability.
+The host test drops every registration at the first reflector and the first
+registration at the second. It rejects direct traffic. The X6-00 emulator also
+exchanged synthetic encrypted audio in both directions over a local second
+reflector with the first silent. This does not establish interoperability
+with Telegram Desktop or verify the physical microphone.
+
+The Symbian clock uses nanokernel ticks and the device tick period. The older
+system tick count advanced only 142 ticks in 2.2 seconds on EKA2L1. After a
+call, the Calls tab keeps a session-only summary with the last setup stage,
+relay responses and peer matches, plus packet counts if media started.
 
 ## Not implemented yet
 

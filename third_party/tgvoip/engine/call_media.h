@@ -69,7 +69,9 @@ typedef struct call_media {
     ice_agent ice;
     turn_udp turn;
     voice_rtcp rtcp;
-    reflector_port reflector;
+    reflector_port reflectors[CALL_MAX_REFLECTORS];
+    int reflector_count;
+    hal_u8 reflector_wire[CALL_MEDIA_MAX_DTLS_PACKET + 24u];
     int relay_only; /* Set before start when phoneCall disallows P2P. */
     hal_arena *arena;
     union {
@@ -151,7 +153,7 @@ int call_media_init(call_media *m, const hal_u8 key[CALL_KEY_SIZE],
  * response arrives.  A missing/failed query does not fail the call. */
 int call_media_set_stun_server(call_media *m, const hal_addr *server);
 
-/* Set one random-tag IPv4 reflector before starting signaling. */
+/* Append a distinct random-tag IPv4 reflector before starting signaling. */
 int call_media_set_reflector(call_media *m, const hal_addr *server,
                              unsigned int id, const hal_u8 peer_tag[16]);
 

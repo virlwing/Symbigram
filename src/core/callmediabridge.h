@@ -9,19 +9,27 @@
 
 #include <QByteArray>
 #include <QObject>
+#include <QList>
 #include <QString>
 
 #include "call_media.h"
 
 class QTimer;
 
+struct CallReflector
+{
+    hal_addr address;
+    unsigned int id;
+    QByteArray peerTag;
+};
+
 struct CallMediaServers
 {
-    CallMediaServers() : p2p(false), hasStun(false), hasTurn(false), reflectorId(0) {}
+    CallMediaServers() : p2p(false), hasStun(false), hasTurn(false) {}
     bool p2p, hasStun, hasTurn;
-    hal_addr stun, turn, reflector;
-    unsigned int reflectorId;
-    QByteArray username, password, peerTag;
+    hal_addr stun, turn;
+    QList<CallReflector> reflectors;
+    QByteArray username, password;
 };
 
 class CallMediaSignalingSink
@@ -50,6 +58,8 @@ public:
     void setMuted(bool muted) { m_muted = muted; }
     bool isMuted() const { return m_muted; }
     QString statusText() const;
+    QString summary() const;
+    bool failed() const { return m_failed; }
 
     /// Feed one sealed V2 packet. Returns false only for a hard local failure;
     /// duplicates and forged packets are ignored by the engine.
@@ -76,6 +86,7 @@ private:
     bool m_muted;
     bool m_failed;
     int m_error;
+    QString m_failureSummary;
 };
 
 #endif // CALLMEDIABRIDGE_H

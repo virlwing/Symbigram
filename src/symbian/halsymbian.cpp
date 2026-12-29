@@ -14,6 +14,7 @@
 #include "crypto.h"
 
 #include <e32std.h>
+#include <hal.h>
 #include <QtGlobal>
 #include <QUdpSocket>
 #include <sys/socket.h>
@@ -236,9 +237,16 @@ int hal_random(void *buf, hal_size len)
 
 hal_u32 hal_now_ms(void)
 {
-    // User::TickCount is the millisecond boot tick; it wraps at ~49.7 days,
-    // which is exactly the wrap contract in hal.h.
-    return hal_u32(User::TickCount());
+    // System ticks are much coarser than milliseconds. Use nanokernel
+    // ticks and the device period for ICE, relay, DTLS and audio deadlines.
+    static TInt periodUs = 0;
+    if (!periodUs) {
+        TInt us = 0;
+        periodUs = HAL::Get(HALData::ENanoTickPeriod, us) == KErrNone && us > 0 ? us : 1000;
+    }
+    const TUint32 ticks = User::NTickCount();
+    if (periodUs == 1000) return hal_u32(ticks);
+    return hal_u32((quint64(ticks) * quint64(periodUs)) / 1000u);
 }
 
 int hal_arena_init(hal_arena **out, void *storage, hal_size bytes)
