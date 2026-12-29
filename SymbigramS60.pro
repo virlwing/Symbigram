@@ -75,7 +75,7 @@ symbian {
     # The standard notifier (tone/vibration/global query) and the address book, media and
     # device libraries.  Pigler and the Belle-only discreet-popup APIs are not compiled here.
     LIBS += -lavkon -laknnotify -lhwrmvibraclient -lcone -leikcore -lapgrfx -lws32
-    LIBS += -lhal -lesock -linsock
+    LIBS += -lhal -lesock -linsock -lc
     LIBS += -lmediaclientaudiostream -lmediaclientaudioinputstream -lmediaclientaudio
     INCLUDEPATH += $$[QT_INSTALL_PREFIX]/epoc32/include/platform/mw
     INCLUDEPATH += $$[QT_INSTALL_PREFIX]/epoc32/include/platform

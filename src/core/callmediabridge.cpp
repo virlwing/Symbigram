@@ -37,10 +37,7 @@ bool CallMediaBridge::start(const QByteArray &key, bool isCaller,
         stop();
         return false;
     }
-    if (hal_local_addrs(addrs, 8u, &count) != HAL_OK || count == 0u) {
-        stop();
-        return false;
-    }
+    if (servers.p2p && hal_local_addrs(addrs, 8u, &count) != HAL_OK) count = 0;
     memset(&local, 0, sizeof(local));
     local.port = port;
     for (i = 0u; i < count && i < 8u; i++) {
@@ -50,10 +47,10 @@ bool CallMediaBridge::start(const QByteArray &key, bool isCaller,
             break;
         }
     }
-    if (local.family != HAL_ADDR_IPV4) {
-        stop();
-        return false;
-    }
+    // EKA2L1 can bind UDP without exposing an interface to Qt. In this
+    // case the wildcard is only a bind address, never an ICE candidate.
+    const bool direct = servers.p2p && local.family == HAL_ADDR_IPV4;
+    if (!direct) local.family = HAL_ADDR_IPV4;
 
     memset(&audioCfg, 0, sizeof(audioCfg));
     audioCfg.sample_rate = HAL_AUDIO_RATE_16000;
@@ -95,8 +92,8 @@ bool CallMediaBridge::start(const QByteArray &key, bool isCaller,
         stop();
         return false;
     }
-    m_media->relay_only = !servers.p2p;
-    if (servers.p2p && servers.hasStun)
+    m_media->relay_only = !direct;
+    if (direct && servers.hasStun)
         (void)call_media_set_stun_server(m_media, &servers.stun);
     if (servers.hasTurn)
         (void)call_media_set_turn_server(m_media, &servers.turn,
@@ -104,7 +101,7 @@ bool CallMediaBridge::start(const QByteArray &key, bool isCaller,
     if (servers.reflectorId && servers.peerTag.size() == 16)
         (void)call_media_set_reflector(m_media, &servers.reflector, servers.reflectorId,
                          reinterpret_cast<const hal_u8 *>(servers.peerTag.constData()));
-    if (!servers.p2p && !m_media->turn.enabled && !m_media->reflector.id) {
+    if (!direct && !m_media->turn.enabled && !m_media->reflector.id) {
         stop();
         return false;
     }
@@ -161,7 +158,9 @@ QString CallMediaBridge::statusText() const
     if (call_media_has_failed(m_media)) return QLatin1String("Call signaling only");
     if (mediaActive()) return QLatin1String("Encrypted voice");
     if (m_media->dtls_done) return QLatin1String("Securing audio...");
-    if (m_media->ice_selected_seen) return QLatin1String("Finding a path...");
+    if (m_media->ice_selected_seen) return tr("Securing voice...");
+    if (!m_media->ctrl.remote_setup_known) return tr("Waiting for voice setup...");
+    if (m_media->relay_only) return tr("Connecting via relay...");
     return QLatin1String("Connecting media...");
 }
 

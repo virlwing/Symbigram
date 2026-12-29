@@ -1708,6 +1708,11 @@ bool AppController::callEstablished() const
     return c && c->state() == PhoneCall::Established;
 }
 
+QString AppController::callMediaStatus() const
+{
+    return m_session->callMediaStatus();
+}
+
 bool AppController::callMediaActive() const
 {
     return m_session->callMediaActive();
@@ -1755,9 +1760,7 @@ QString AppController::callPeerName() const
 
 int AppController::callDuration() const
 {
-    const PhoneCall *c = m_session->call();
-    if (!c || c->startDate() <= 0) return 0;
-    return qMax(0, int(QDateTime::currentDateTime().toTime_t()) - c->startDate());
+    return m_session->voiceDuration();
 }
 
 void AppController::startVoiceCall(const QString &peerKey)

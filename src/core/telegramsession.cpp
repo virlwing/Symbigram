@@ -111,6 +111,7 @@ TelegramSession::TelegramSession(QObject *parent)
 {
 #ifdef SGM_S60V5
     m_callMedia = 0;
+    m_voiceStarted = 0;
 #endif
     m_client = new MtprotoClient(this);
     connect(m_client, SIGNAL(connected()), this, SLOT(onConnected()));
@@ -141,6 +142,7 @@ TelegramSession::~TelegramSession()
 #ifdef SGM_S60V5
     delete m_callMedia;
     m_callMedia = 0;
+    m_voiceStarted = 0;
 #endif
     delete m_call;
     m_call = 0;
@@ -3056,6 +3058,7 @@ bool TelegramSession::sendCallMediaSignaling(const QByteArray &packet)
 
 void TelegramSession::callMediaStateChanged()
 {
+    if (!m_voiceStarted && callMediaActive()) m_voiceStarted = unixNow();
     emit callStateChanged();
 }
 
@@ -3070,6 +3073,24 @@ void TelegramSession::onCallMediaFailed()
     if (m_call && m_callMedia) discardCurrentCall(false);
 }
 #endif
+
+int TelegramSession::voiceDuration() const
+{
+#ifdef SGM_S60V5
+    const int start = m_voiceStarted;
+#else
+    const int start = m_call ? m_call->startDate() : 0;
+#endif
+    return start > 0 ? qMax(0, unixNow() - start) : 0;
+}
+
+QString TelegramSession::callMediaStatus() const
+{
+#ifdef SGM_S60V5
+    if (m_callMedia) return m_callMedia->statusText();
+#endif
+    return tr("Voice setup unavailable");
+}
 
 bool TelegramSession::callMediaActive() const
 {
@@ -3103,9 +3124,7 @@ void TelegramSession::discardCurrentCall(bool busy)
     if (!m_call) return;
     const qint64 id = m_call->callId();
     const qint64 hash = m_call->accessHash();
-    int duration = 0;
-    if (m_call->state() == PhoneCall::Established && m_call->startDate() > 0)
-        duration = qMax(0, unixNow() - m_call->startDate());
+    const int duration = voiceDuration();
     if (id) {
         send(DiscardCall, TgApi::phoneDiscardCall(id, hash, duration,
                                                   busy ? Tl::PhoneCallDiscardReasonBusy
@@ -3127,6 +3146,7 @@ void TelegramSession::clearCurrentCall(const QString &reason, bool tellUser)
 #ifdef SGM_S60V5
     delete m_callMedia;
     m_callMedia = 0;
+    m_voiceStarted = 0;
 #endif
     delete m_call;
     m_call = 0;

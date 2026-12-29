@@ -215,6 +215,8 @@ public:
     void callMediaStateChanged();
     void callMediaFailed(int error);
 #endif
+    int voiceDuration() const;
+    QString callMediaStatus() const;
     /// True while the S60 call_media session has a live media loop.
     bool callMediaActive() const;
     /// Mute/unmute captured PCM for the active S60 media bridge (silence stays
@@ -561,6 +563,7 @@ private:
     CallSignaling *m_callSignaling;
 #ifdef SGM_S60V5
     CallMediaBridge *m_callMedia;
+    int m_voiceStarted;
 #endif
     TgPeer m_pendingCallPeer;             // outgoing call waiting for the DH config
     bool m_callStartPending;

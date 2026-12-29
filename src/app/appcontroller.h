@@ -294,6 +294,7 @@ public slots:
     bool callActive() const;
     bool callIncoming() const;
     bool callEstablished() const;
+    QString callMediaStatus() const;
     /// True while the S60 call_media session has a live encrypted audio loop.
     bool callMediaActive() const;
     bool callMuted() const;

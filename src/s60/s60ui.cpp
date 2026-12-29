@@ -1930,14 +1930,15 @@ void S60Ui::paintCalls(QPainter &p)
     if (state == QLatin1String("incoming")) stateText = tr("Incoming call");
     else if (state == QLatin1String("waiting")) stateText = tr("Calling...");
     else if (state == QLatin1String("connecting")) stateText = tr("Connecting...");
-    else if (state == QLatin1String("active")) stateText = tr("In call");
+    else if (state == QLatin1String("active"))
+        stateText = m_app->callMediaActive() ? tr("In call") : m_app->callMediaStatus();
     else stateText = tr("Call");
 
     drawElided(p, QRect(16, top + 62, w - 32, 36), name, uiFont(24, true), m_theme.text,
                Qt::AlignHCenter | Qt::AlignVCenter);
     drawElided(p, QRect(16, top + 104, w - 32, 26), stateText, uiFont(15), m_theme.secondary,
                Qt::AlignHCenter | Qt::AlignVCenter);
-    if (state == QLatin1String("active")) {
+    if (state == QLatin1String("active") && m_app->callMediaActive()) {
         p.save();
         p.setFont(uiFont(30, true));
         p.setPen(m_theme.text);

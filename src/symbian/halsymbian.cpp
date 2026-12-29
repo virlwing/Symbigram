@@ -16,6 +16,12 @@
 #include <e32std.h>
 #include <QtGlobal>
 #include <QUdpSocket>
+#include <sys/socket.h>
+#include <sys/select.h>
+#include <netinet/in.h>
+#include <arpa/inet.h>
+#include <unistd.h>
+#include <errno.h>
 #include <QNetworkInterface>
 #include <QHostAddress>
 #include <mbedtls/platform_time.h>
@@ -45,6 +51,8 @@ struct hal_arena
 struct hal_udp
 {
     QUdpSocket *socket;
+    int fd;
+    hal_u16 port;
 };
 
 namespace
@@ -387,13 +395,34 @@ int hal_udp_open(hal_udp **out, hal_u16 local_port)
 
     if (out == 0) return HAL_ERR_INVAL;
     *out = 0;
-    socket = new QUdpSocket;
-    if (!socket->bind(QHostAddress::Any, local_port)) {
-        delete socket;
-        return HAL_ERR_IO;
-    }
     handle = new hal_udp;
-    handle->socket = socket;
+    handle->fd = -1;
+    socket = new QUdpSocket;
+    if (socket->bind(QHostAddress::Any, local_port) && socket->localPort()) {
+        handle->socket = socket;
+        handle->port = socket->localPort();
+    } else {
+        // EKA2L1 may reject Qt's nonblocking option. Open C can still
+        // bind UDP and poll a single-reader socket using zero-time select.
+        delete socket;
+        handle->socket = 0;
+        sockaddr_in local;
+        memset(&local, 0, sizeof(local));
+        local.sin_family = AF_INET;
+        local.sin_port = htons(local_port);
+        socklen_t size = sizeof(local);
+        const int fd = ::socket(AF_INET, SOCK_DGRAM, 0);
+        if (fd < 0 || fd >= FD_SETSIZE ||
+            ::bind(fd, reinterpret_cast<sockaddr *>(&local), size) != 0 ||
+            ::getsockname(fd, reinterpret_cast<sockaddr *>(&local), &size) != 0 ||
+            !local.sin_port) {
+            if (fd >= 0) ::close(fd);
+            delete handle;
+            return HAL_ERR_IO;
+        }
+        handle->fd = fd;
+        handle->port = ntohs(local.sin_port);
+    }
     *out = handle;
     return HAL_OK;
 }
@@ -401,6 +430,7 @@ int hal_udp_open(hal_udp **out, hal_u16 local_port)
 void hal_udp_close(hal_udp *sock)
 {
     if (sock == 0) return;
+    if (sock->fd >= 0) ::close(sock->fd);
     if (sock->socket != 0) {
         sock->socket->close();
         delete sock->socket;
@@ -410,8 +440,8 @@ void hal_udp_close(hal_udp *sock)
 
 int hal_udp_local_port(const hal_udp *sock, hal_u16 *port)
 {
-    if (sock == 0 || sock->socket == 0 || port == 0) return HAL_ERR_INVAL;
-    *port = hal_u16(sock->socket->localPort());
+    if (sock == 0 || port == 0) return HAL_ERR_INVAL;
+    *port = sock->port;
     return HAL_OK;
 }
 
@@ -421,12 +451,22 @@ int hal_udp_send(hal_udp *sock, const hal_addr *dst, const void *data, hal_size 
     quint32 v;
     qint64 written;
 
-    if (sock == 0 || sock->socket == 0 || dst == 0
+    if (sock == 0 || dst == 0
         || (data == 0 && len != 0u))
         return HAL_ERR_INVAL;
     if (dst->family != HAL_ADDR_IPV4) return HAL_ERR_UNSUPPORTED;
     v = (quint32(dst->ip[0]) << 24) | (quint32(dst->ip[1]) << 16)
       | (quint32(dst->ip[2]) << 8) | quint32(dst->ip[3]);
+    if (sock->fd >= 0) {
+        sockaddr_in to;
+        memset(&to, 0, sizeof(to));
+        to.sin_family = AF_INET;
+        to.sin_port = htons(dst->port);
+        to.sin_addr.s_addr = htonl(v);
+        const int n = ::sendto(sock->fd, data, len, 0,
+                               reinterpret_cast<sockaddr *>(&to), sizeof(to));
+        return n >= 0 && hal_size(n) == len ? HAL_OK : HAL_ERR_IO;
+    }
     address.setAddress(v);
     written = sock->socket->writeDatagram(static_cast<const char *>(data),
                                           qint64(len), address, dst->port);
@@ -441,9 +481,29 @@ int hal_udp_recv(hal_udp *sock, hal_addr *src, void *buf, hal_size cap,
     quint16 from_port = 0;
     qint64 got;
 
-    if (sock == 0 || sock->socket == 0 || src == 0 || buf == 0 || len == 0)
+    if (sock == 0 || src == 0 || buf == 0 || len == 0)
         return HAL_ERR_INVAL;
     *len = 0u;
+    if (sock->fd >= 0) {
+        fd_set readable;
+        FD_ZERO(&readable);
+        FD_SET(sock->fd, &readable);
+        timeval timeout = {0, 0};
+        const int ready = ::select(sock->fd + 1, &readable, 0, 0, &timeout);
+        if (ready < 0) return errno == EINTR ? HAL_ERR_AGAIN : HAL_ERR_IO;
+        if (!ready || !FD_ISSET(sock->fd, &readable)) return HAL_ERR_AGAIN;
+        sockaddr_in peer;
+        socklen_t size = sizeof(peer);
+        const int n = ::recvfrom(sock->fd, buf, cap, 0,
+                                 reinterpret_cast<sockaddr *>(&peer), &size);
+        if (n < 0) return errno == EINTR || errno == EAGAIN ? HAL_ERR_AGAIN : HAL_ERR_IO;
+        memset(src, 0, sizeof(*src));
+        src->family = HAL_ADDR_IPV4;
+        src->port = ntohs(peer.sin_port);
+        memcpy(src->ip, &peer.sin_addr.s_addr, 4);
+        *len = hal_size(n);
+        return HAL_OK;
+    }
     if (!sock->socket->hasPendingDatagrams()) return HAL_ERR_AGAIN;
     got = sock->socket->readDatagram(static_cast<char *>(buf), qint64(cap),
                                      &from, &from_port);
