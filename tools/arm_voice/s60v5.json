@@ -432,6 +432,8 @@
     "apgrfx.dso",
     "ws32.dso",
     "hal.dso",
+    "esock.dso",
+    "insock.dso",
     "mediaclientaudiostream.dso",
     "mediaclientaudioinputstream.dso",
     "mediaclientaudio.dso",

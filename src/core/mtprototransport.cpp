@@ -10,6 +10,10 @@
 #include <QHostAddress>
 #include <QTcpSocket>
 #include <QTimer>
+#if defined(SGM_S60V5) && defined(Q_OS_SYMBIAN)
+#include "../symbian/s60tcp.h"
+#define SGM_NATIVE_TCP
+#endif
 
 namespace
 {
@@ -45,7 +49,7 @@ namespace
 }
 
 MtprotoTransport::MtprotoTransport(QObject *parent)
-    : QObject(parent), m_tagSent(false), m_open(false), m_useProxy(false), m_socks(SocksNone)
+    : QObject(parent), m_native(0), m_tagSent(false), m_open(false), m_useProxy(false), m_socks(SocksNone)
     , m_targetPort(0), m_dcId(0), m_obfuscated(false), m_padded(false)
     , m_fakeTls(false), m_tlsReady(false), m_tlsFirstRecord(true), m_timeOffset(0)
     , m_connectMs(-1), m_firstByteLogged(false)
@@ -59,6 +63,30 @@ MtprotoTransport::MtprotoTransport(QObject *parent)
     m_connectTimer->setSingleShot(true);
     m_connectTimer->setInterval(ConnectTimeoutMs);
     connect(m_connectTimer, SIGNAL(timeout()), this, SLOT(onConnectTimeout()));
+}
+
+MtprotoTransport::~MtprotoTransport()
+{
+    close();
+#ifdef SGM_NATIVE_TCP
+    delete m_native;
+#endif
+}
+
+void MtprotoTransport::socketWrite(const QByteArray &bytes)
+{
+#ifdef SGM_NATIVE_TCP
+    if (m_native) { m_native->write(bytes); return; }
+#endif
+    m_socket->write(bytes);
+}
+
+QByteArray MtprotoTransport::socketRead()
+{
+#ifdef SGM_NATIVE_TCP
+    if (m_native) return m_native->readAll();
+#endif
+    return m_socket->readAll();
 }
 
 void MtprotoTransport::connectToHost(const QString &host, int port, int dcId)
@@ -111,6 +139,16 @@ void MtprotoTransport::connectToHost(const QString &host, int port, int dcId)
     m_connectTimer->start(m_fakeTls ? FakeTlsTimeoutMs : ConnectTimeoutMs);
     // Connect to the proxy (then tunnel) or straight to the datacenter. The socket keeps no
     // QNetworkProxy of its own - the SOCKS5 handshake is done by hand below.
+#ifdef SGM_NATIVE_TCP
+    const quint32 ip = QHostAddress(m_useProxy ? m_proxy.hostName() : host).toIPv4Address();
+    if (ip) {
+        if (!m_native) m_native = new S60Tcp(*this);
+        m_native->open(ip, m_useProxy ? m_proxy.port() : quint16(port));
+        return;
+    }
+    delete m_native;
+    m_native = 0;
+#endif
     if (m_useProxy) m_socket->connectToHost(m_proxy.hostName(), quint16(m_proxy.port()));
     else m_socket->connectToHost(host, quint16(port));
 }
@@ -120,6 +158,9 @@ void MtprotoTransport::close()
     m_connectTimer->stop();
     if (!m_open) return;
     m_open = false;
+#ifdef SGM_NATIVE_TCP
+    if (m_native) { m_native->abort(); return; }
+#endif
     m_socket->blockSignals(true);
     m_socket->abort();
     m_socket->blockSignals(false);
@@ -127,6 +168,9 @@ void MtprotoTransport::close()
 
 bool MtprotoTransport::isConnected() const
 {
+#ifdef SGM_NATIVE_TCP
+    if (m_native) return m_open && m_native->isConnected();
+#endif
     return m_open && m_socket->state() == QAbstractSocket::ConnectedState;
 }
 
@@ -160,7 +204,7 @@ void MtprotoTransport::onConnected()
     // Symbian hands Qt the default access point, which is often the cellular APN even with Wi-Fi
     // associated, so the phone can be nowhere near the router the user is thinking of.
     m_connectMs = m_dialClock.elapsed();
-    qWarning("tg: tcp %s:%d -> %s:%d from %s (connect %d ms = one round trip)",
+    if (!m_native) qWarning("tg: tcp %s:%d -> %s:%d from %s (connect %d ms = one round trip)",
              m_targetHost.toLatin1().constData(), m_targetPort,
              m_socket->peerAddress().toString().toLatin1().constData(), m_socket->peerPort(),
              m_socket->localAddress().toString().toLatin1().constData(), m_connectMs);
@@ -209,7 +253,7 @@ void MtprotoTransport::sendClientHello()
     // phone - but four lines on every attempt buries the rest of the log.
     m_tlsHello = hello;
     m_helloClock.start();
-    m_socket->write(hello);
+    socketWrite(hello);
 }
 
 void MtprotoTransport::dumpHello() const
@@ -358,17 +402,17 @@ void MtprotoTransport::sendObfuscatedInit()
 
     QByteArray out = init.left(56);
     out += encrypted.mid(56, 8);
-    m_socket->write(m_fakeTls ? tlsWrap(out) : out);
+    socketWrite(m_fakeTls ? tlsWrap(out) : out);
 }
 
 void MtprotoTransport::writeStream(const QByteArray &data)
 {
-    if (!m_obfuscated) { m_socket->write(data); return; }
+    if (!m_obfuscated) { socketWrite(data); return; }
     QByteArray copy(data);
     m_enc.apply(copy);
     // The TLS records go on the outside: the obfuscated keystream runs continuously underneath
     // and knows nothing about where one record ends.
-    m_socket->write(m_fakeTls ? tlsWrap(copy) : copy);
+    socketWrite(m_fakeTls ? tlsWrap(copy) : copy);
 }
 
 QByteArray MtprotoTransport::tlsWrap(const QByteArray &data)
@@ -411,7 +455,7 @@ void MtprotoTransport::sendSocksGreeting()
     if (!m_proxy.user().isEmpty()) g.append(char(2)).append(char(0x00)).append(char(0x02));   // no-auth or user/pass
     else g.append(char(1)).append(char(0x00));                                                 // no-auth only
     m_socks = SocksMethod;
-    m_socket->write(g);
+    socketWrite(g);
 }
 
 void MtprotoTransport::sendSocksAuth()
@@ -423,7 +467,7 @@ void MtprotoTransport::sendSocksAuth()
     a.append(char(u.size() & 0xff)).append(u.left(255));
     a.append(char(p.size() & 0xff)).append(p.left(255));
     m_socks = SocksAuth;
-    m_socket->write(a);
+    socketWrite(a);
 }
 
 void MtprotoTransport::sendSocksConnect()
@@ -440,7 +484,7 @@ void MtprotoTransport::sendSocksConnect()
     }
     c.append(char((m_targetPort >> 8) & 0xff)).append(char(m_targetPort & 0xff));   // port, big-endian
     m_socks = SocksConnect;
-    m_socket->write(c);
+    socketWrite(c);
 }
 
 void MtprotoTransport::processSocks()
@@ -495,7 +539,7 @@ void MtprotoTransport::onReadyRead()
     if (m_useProxy && m_socks != SocksReady) {
         // SOCKS5 negotiation is in the clear, so these bytes are appended untouched. Whatever is
         // left over once it completes gets decrypted inside processSocks().
-        m_inbuf.append(m_socket->readAll());
+        m_inbuf.append(socketRead());
         processSocks();
         if (!m_open || m_socks != SocksReady) return;   // still negotiating, or it failed
     } else if (m_fakeTls && !m_tlsReady) {
@@ -511,10 +555,10 @@ void MtprotoTransport::onReadyRead()
                      (ms < 50 && m_connectMs > 150 && ms * 3 < m_connectMs)
                          ? " - TOO SOON: the far end did not wait for our hello" : "");
         }
-        m_inbuf.append(m_socket->readAll());
+        m_inbuf.append(socketRead());
         if (!processTlsHandshake()) return;             // incomplete, or it failed and closed
     } else {
-        QByteArray chunk = m_socket->readAll();
+        QByteArray chunk = socketRead();
         if (m_fakeTls) {
             // Strip the record headers first; the keystream underneath runs continuously and
             // does not line up with record boundaries.

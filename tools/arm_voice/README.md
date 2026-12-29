@@ -12,7 +12,25 @@ test SIS and reuses its unchanged resources and metadata with the newly built
 EXE and local test certificate. Keep the template and local signing inputs
 available. This is a local test build only.
 
-## Signed-out X6 startup test
+## Native TCP login test on X6
+
+The prior login build stalled on Send code. Skipping QNetworkSession alone
+still stalled inside the Qt socket path. S60 now uses asynchronous RSocket
+operations for numeric IPv4 endpoints, including the default Telegram DCs.
+Named proxy hosts still use Qt. Phone login has a 35-second connection
+timeout and a disconnect returns control without automatically requesting
+another code.
+
+On EKA2L1 c41ac5764 a diagnostic build with the auth.sendCode call removed
+completed the MTProto handshake after pressing Send code with synthetic input.
+The form recovered and Quit worked. The installed normal build uses the same
+transport object, includes auth.sendCode and launched to the login screen.
+Code delivery, sign-in and physical hardware remain unverified.
+
+Local package `Symbigram_1.0.162-native-tcp-signed.sis` SHA-256
+`f737fd3c8ce799aaf8b20b6aba84c811ad39ea92bf9bfa27159352f1e127291b`.
+
+## Earlier signed-out X6 startup test
 
 The S60 phone form now opens before network setup. Only a locally validated
 phone request starts the bearer session on a fresh signed-out launch. A

@@ -211,6 +211,9 @@ AppController::AppController(QObject *parent)
     connect(m_session, SIGNAL(log(QString)), this, SLOT(onSessionLog(QString)));
     connect(m_chat, SIGNAL(sendFailed(QString)), this, SLOT(onNotice(QString)));
 
+    m_phoneTimer = new QTimer(this);
+    m_phoneTimer->setSingleShot(true);
+    connect(m_phoneTimer, SIGNAL(timeout()), this, SLOT(onPhoneTimeout()));
     m_reconnect = new QTimer(this);
     m_reconnect->setSingleShot(true);
     connect(m_reconnect, SIGNAL(timeout()), this, SLOT(onReconnectTimer()));
@@ -1041,15 +1044,18 @@ QString AppController::effectiveLanguage(const QSettings &settings)
 void AppController::start()
 {
 #ifdef SGM_S60V5
-    // Phone login needs no QR token. Do not start the bearer monitor until
-    // the user requests a code. Some S60 connection monitors never return.
+    // Phone login needs no QR token. Native Symbian sockets select the
+    // access point without starting Qt's connection monitor.
     if (!m_session->isSignedIn()) {
         setState(QLatin1String("login"));
         return;
     }
-#endif
+    m_networkPending = true;
+    continueStart();
+#else
     setState(QLatin1String("starting"));
     openNetwork();
+#endif
 }
 
 void AppController::openNetwork()
@@ -1076,12 +1082,6 @@ void AppController::openNetwork()
     connect(m_netSession, SIGNAL(opened()), this, SLOT(onNetworkOpened()));
     connect(m_netSession, SIGNAL(error(QNetworkSession::SessionError)), this, SLOT(onNetworkError()));
     m_netSession->open();
-#ifdef SGM_S60V5
-    // Some S60v5 environments (notably the EKA2L1 simulator's connection monitor) accept
-    // open() but never deliver opened()/error().  Do not leave the UI on "Starting..." forever:
-    // continue after a bounded wait.  continueStart() is idempotent, so a late opened() is safe.
-    QTimer::singleShot(20000, this, SLOT(onReconnectTimer()));
-#endif
 }
 
 void AppController::onNetworkOpened()
@@ -1141,11 +1141,28 @@ void AppController::onSessionState()
         m_reconnectDelay = ReconnectMinMs; m_reconnectTries = 0;
         m_session->setOnline(m_foreground);
     }
-    if (m_session->state() == TelegramSession::LoggingIn) setBusy(false);
+    if (m_session->state() == TelegramSession::Connecting && m_codeBusy)
+        m_phoneTimer->start(35000); // Includes a server-directed DC migration.
+    if (m_session->state() == TelegramSession::LoggingIn) {
+        m_phoneTimer->stop(); // The RPC now has its own timeout.
+        setBusy(false);
+    }
 }
 
 void AppController::onSessionDisconnected(const QString &reason)
 {
+#ifdef SGM_S60V5
+    // Never automatically resend a phone code on a connection retry.
+    if (m_state == QLatin1String("login") && !m_session->loginPhone().isEmpty()) {
+        m_phoneTimer->stop();
+        m_wantOnline = false;
+        m_reconnect->stop();
+        setBusy(false);
+        m_session->cancelPhoneLogin();
+        onLoginError(reason.isEmpty() ? tr("Connection closed. Please try again.") : reason);
+        return;
+    }
+#endif
     setBusy(false);
     m_checkingPassword = false;
     emit loginChanged();
@@ -1161,12 +1178,6 @@ void AppController::onSessionDisconnected(const QString &reason)
 
 void AppController::onReconnectTimer()
 {
-#ifdef SGM_S60V5
-    if (m_networkPending) {
-        continueStart();
-        return;
-    }
-#endif
     if (m_wantOnline && m_session->state() == TelegramSession::Disconnected) connectSession();
 }
 
@@ -1195,6 +1206,7 @@ void AppController::onSignedOut(const QString &reason)
 
 void AppController::onLoginError(const QString &error)
 {
+    m_phoneTimer->stop();
     m_loginError = error;
     m_checkingPassword = false;
     m_codeBusy = false;
@@ -1286,8 +1298,26 @@ void AppController::useQrLogin()
     emit loginChanged();
 }
 
+void AppController::onPhoneTimeout()
+{
+    if (!m_codeBusy || m_state != QLatin1String("login")) return;
+    m_wantOnline = false;
+    m_reconnect->stop();
+    m_session->disconnectFromServer();
+    m_session->cancelPhoneLogin();
+    setBusy(false);
+    onLoginError(tr("Connection timed out. Check your network and try again."));
+}
+
+void AppController::beginPhoneConnection()
+{
+    if (!m_phoneTimer->isActive() || !m_wantOnline) return;
+    if (m_session->state() == TelegramSession::Disconnected) connectSession();
+}
+
 void AppController::sendLoginCode(const QString &phone)
 {
+    if (m_codeBusy) return;
     if (phone.trimmed().isEmpty()) { m_loginError = tr("Enter your phone number."); emit loginChanged(); return; }
     m_loginMethod = QLatin1String("phone");
     m_loginError.clear();
@@ -1300,9 +1330,10 @@ void AppController::sendLoginCode(const QString &phone)
         if (!m_session->preparePhoneLogin(phone)) return;
         m_wantOnline = true;
         m_reconnect->stop();
-        if (!m_netMgr) openNetwork();
-        else if (!m_networkPending && m_session->state() == TelegramSession::Disconnected)
-            connectSession();
+        // Dial asynchronously. Opening a separate Qt bearer session here
+        // can block on the S60 connection monitor before the UI repaints.
+        m_phoneTimer->start(35000);
+        QTimer::singleShot(0, this, SLOT(beginPhoneConnection()));
         emit loginChanged();
         return;
     }

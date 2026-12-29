@@ -1,0 +1,108 @@
+// Copyright (C) 2026 - GPL-3.0-or-later, see LICENSE.
+#ifndef S60TCP_H
+#define S60TCP_H
+
+#include <e32base.h>
+#include <es_sock.h>
+#include <in_sock.h>
+
+// Each direction needs its own active request and persistent descriptor.
+// No Open C select(), helper thread or blocking wait on the UI thread.
+class S60Tcp : public CActive
+{
+    class Writer : public CActive {
+    public:
+        explicit Writer(S60Tcp &owner) : CActive(EPriorityStandard), tcp(owner), view(0,0) {
+            CActiveScheduler::Add(this);
+        }
+        void enqueue(const QByteArray &bytes) {
+            pending.append(bytes);
+            pump();
+        }
+        void reset() {
+            Cancel();
+            sending.clear();
+            pending.clear();
+        }
+    private:
+        void pump() {
+            if (IsActive() || pending.isEmpty()) return;
+            sending = pending;
+            pending.clear();
+            view.Set(reinterpret_cast<const TUint8 *>(sending.constData()), sending.size());
+            tcp.socket.Write(view, iStatus);
+            SetActive();
+        }
+        void RunL() {
+            sending.clear();
+            if (iStatus.Int()) tcp.error(iStatus.Int());
+            else pump();
+        }
+        void DoCancel() { tcp.socket.CancelWrite(); }
+        S60Tcp &tcp;
+        QByteArray sending, pending;
+        TPtrC8 view;
+    };
+
+public:
+    explicit S60Tcp(MtprotoTransport &t)
+        : CActive(EPriorityStandard), transport(t), writer(*this), connected(false) {
+        CActiveScheduler::Add(this);
+    }
+    ~S60Tcp() { abort(); }
+    void open(quint32 ip, quint16 port) {
+        TInt rc = server.Connect();
+        if (!rc) rc = socket.Open(server, KAfInet, KSockStream, KProtocolInetTcp);
+        if (rc) { error(rc); return; }
+        address = TInetAddr(ip, port);
+        socket.Connect(address, iStatus);
+        SetActive();
+    }
+    void abort() {
+        writer.reset();
+        Cancel();
+        socket.Close();
+        server.Close();
+        connected = false;
+        received.clear();
+    }
+    bool isConnected() const { return connected; }
+    void write(const QByteArray &bytes) { writer.enqueue(bytes); }
+    QByteArray readAll() {
+        QByteArray bytes = received;
+        received.clear();
+        return bytes;
+    }
+private:
+    void error(TInt rc) { transport.fail(QObject::tr("TCP connection failed (%1).").arg(rc)); }
+    void DoCancel() {
+        if (connected) socket.CancelRecv();
+        else socket.CancelConnect();
+    }
+    void RunL() {
+        if (iStatus.Int()) { error(iStatus.Int()); return; }
+        if (!connected) {
+            connected = true;
+            transport.onConnected();
+        } else {
+            if (!buffer.Length()) { transport.onDisconnected(); return; }
+            received.append(reinterpret_cast<const char *>(buffer.Ptr()), buffer.Length());
+            transport.onReadyRead();
+        }
+        // The callback may have closed this socket or started a new connection.
+        if (!connected || IsActive()) return;
+        buffer.Zero();
+        socket.RecvOneOrMore(buffer, 0, iStatus, length);
+        SetActive();
+    }
+    MtprotoTransport &transport;
+    RSocketServ server;
+    RSocket socket;
+    Writer writer;
+    bool connected;
+    TInetAddr address;
+    TBuf8<8192> buffer;
+    TSockXfrLength length;
+    QByteArray received;
+};
+#endif

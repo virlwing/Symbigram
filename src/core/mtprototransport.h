@@ -23,6 +23,7 @@
 #include <QObject>
 #include <QString>
 
+class S60Tcp;
 class QTcpSocket;
 class QTimer;
 
@@ -30,6 +31,7 @@ class MtprotoTransport : public QObject
 {
     Q_OBJECT
 public:
+    ~MtprotoTransport();
     explicit MtprotoTransport(QObject *parent = 0);
 
     /// `dcId` is only used by an MTProto proxy, which wants to know which datacenter to reach;
@@ -93,6 +95,10 @@ private:
     void sendSocksAuth();
     void sendSocksConnect();
     void processSocks();
+    friend class S60Tcp;
+    S60Tcp *m_native;
+    void socketWrite(const QByteArray &bytes);
+    QByteArray socketRead();
     QTcpSocket *m_socket;
     QTimer *m_connectTimer;
     QByteArray m_inbuf;

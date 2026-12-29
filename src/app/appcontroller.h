@@ -353,6 +353,8 @@ signals:
 
 private slots:
     void onNetworkOpened();
+    void onPhoneTimeout();
+    void beginPhoneConnection();
     void onNetworkError();
     void onSessionState();
     void onSessionDisconnected(const QString &reason);
@@ -420,6 +422,7 @@ private:
     QNetworkConfigurationManager *m_netMgr;
     QNetworkSession *m_netSession;
     QTimer *m_reconnect;
+    QTimer *m_phoneTimer;
     QWidget *m_view;
     QVariantList m_peerSearchResults;   // forward-picker: local chats + server people
     QString m_peerSearchQuery;          // the query the current results are for (drops stale replies)

@@ -763,13 +763,14 @@ void S60Ui::refreshControls()
     const bool loginState = m_page == LoginPage && m_app->state() == QLatin1String("login");
     const int step = loginStep();
     m_phone->setVisible(loginState && step == 0);
+    m_phone->setReadOnly(m_app->codeBusy());
     m_code->setVisible(loginState && step == 1);
     m_password->setVisible(loginState && step == 2);
     m_loginButton->setVisible(loginState);
     m_loginButton->setEnabled(loginState && !m_app->codeBusy() && !m_app->checkingPassword());
     if (step == 2) m_loginButton->setText(tr("Sign in"));
     else if (step == 1) m_loginButton->setText(tr("Sign in"));
-    else m_loginButton->setText(tr("Send code"));
+    else m_loginButton->setText(m_app->codeBusy() ? tr("Please wait...") : tr("Send code"));
 
     m_chatList->setVisible(m_page == TabsPage && m_tab == ChatsTab);
     m_messageList->setVisible(m_page == ChatPage);
