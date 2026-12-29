@@ -140,17 +140,12 @@ void MtprotoTransport::connectToHost(const QString &host, int port, int dcId)
     // Connect to the proxy (then tunnel) or straight to the datacenter. The socket keeps no
     // QNetworkProxy of its own - the SOCKS5 handshake is done by hand below.
 #ifdef SGM_NATIVE_TCP
-    const quint32 ip = QHostAddress(m_useProxy ? m_proxy.hostName() : host).toIPv4Address();
-    if (ip) {
-        if (!m_native) m_native = new S60Tcp(*this);
-        m_native->open(ip, m_useProxy ? m_proxy.port() : quint16(port));
-        return;
-    }
-    delete m_native;
-    m_native = 0;
-#endif
+    if (!m_native) m_native = new S60Tcp(*this);
+    m_native->open(m_useProxy ? m_proxy.hostName() : host, m_useProxy ? m_proxy.port() : quint16(port));
+#else
     if (m_useProxy) m_socket->connectToHost(m_proxy.hostName(), quint16(m_proxy.port()));
     else m_socket->connectToHost(host, quint16(port));
+#endif
 }
 
 void MtprotoTransport::close()

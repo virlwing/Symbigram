@@ -210,6 +210,8 @@ public:
     /// 0 = SOCKS5, 1 = MTProto proxy.
     int proxyKind() const;
     QString proxySecret() const;
+    QString proxyValidationError(const QString &host, const QString &port, const QString &user,
+                                 const QString &pass, bool mt, const QString &secret) const;
     QString myName() const;
     QString mySubtitle() const;
     ChatsModel *chats() const { return m_chats; }

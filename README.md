@@ -15,8 +15,19 @@ The S60v5 frontend's visual language is inspired by
 [Discofi](https://github.com/gtrxAC/Discofi) by gtrxAC (MIT); it is a Qt Widgets
 implementation, not a port of Discofi's J2ME code.
 
-It speaks MTProto 2.0 straight to Telegram's datacenters - no bridge, no proxy, no server of
-its own. The authorisation key is generated on the phone by Diffie-Hellman and never leaves it.
+By default Symbigram connects directly to Telegram over MTProto 2.0.
+On S60v5, tap **Proxy** before entering a phone number or open **Settings →
+Connection and proxy**. Choose SOCKS5 (optional username and password) or
+MTProto (hex or base64url secret), enter a hostname or IPv4 address and port,
+then tap **Save**. Tap a field to target it with the on-screen keys. Select
+**Direct** and save to disable the proxy while retaining the saved details.
+
+Only use trusted proxies. Proxy passwords and secrets are masked on screen
+but stored in local Qt settings without additional encryption. This setting
+covers Telegram client connections. Voice media and the device browser use
+separate connections. A registered Telegram API ID and hash are still required.
+
+Symbigram needs no server of its own. The authorisation key is generated on the phone by Diffie-Hellman and never leaves it.
 
 What it does: sign-in by QR code (scan from a signed-in Telegram) or by phone number and the
 code Telegram sends, plus the two-step verification password when the account has one; the

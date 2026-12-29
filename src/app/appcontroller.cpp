@@ -14,6 +14,8 @@
 #include "piglernotifier.h"
 #include "telegramsession.h"
 #include "tgapi.h"
+#include <QRegExp>
+#include <QHostAddress>
 #include "tgcredentials.h"
 
 #include <QApplication>
@@ -899,6 +901,36 @@ QByteArray AppController::decodeProxySecret(const QString &text)
     return QByteArray::fromBase64(b64.toLatin1());
 }
 
+QString AppController::proxyValidationError(const QString &host, const QString &port,
+        const QString &user, const QString &pass, bool mt, const QString &secret) const
+{
+    const QString invalid = tr("Enter an IPv4 address or hostname without a port.");
+    if (host.isEmpty() || host.size() > 253) return invalid;
+    if (QRegExp(QLatin1String("[0-9.]+")).exactMatch(host)) {
+        if (host.count(QLatin1Char('.')) != 3 || !QHostAddress(host).toIPv4Address()) return invalid;
+    } else {
+        const QStringList parts = host.split(QLatin1Char('.'));
+        const QRegExp label(QLatin1String("[a-zA-Z0-9-]+"));
+        foreach (const QString &part, parts)
+            if (!label.exactMatch(part) || part.size() > 63 || part.startsWith(QLatin1Char('-'))
+                || part.endsWith(QLatin1Char('-'))) return invalid;
+    }
+    if (!QRegExp(QLatin1String("[0-9]+")).exactMatch(port) || port.toInt() < 1 || port.toInt() > 65535)
+        return tr("Enter a port from 1 to 65535.");
+    if (mt) {
+        const QByteArray raw = decodeProxySecret(secret);
+        if (!QRegExp(QLatin1String("[a-zA-Z0-9_+/=-]+")).exactMatch(secret)
+            || !(raw.size() == 16 || (raw.size() == 17 && uchar(raw[0]) == 0xdd)
+                || (raw.size() > 17 && uchar(raw[0]) == 0xee)))
+            return tr("Enter a valid MTProto secret.");
+    } else {
+        if (user.isEmpty() && !pass.isEmpty()) return tr("Enter a username for this password.");
+        if (user.toUtf8().size() > 255 || pass.toUtf8().size() > 255)
+            return tr("Username and password must each fit in 255 bytes.");
+    }
+    return QString();
+}
+
 void AppController::saveProxy(bool enabled, const QString &host, const QString &port, const QString &user,
                              const QString &pass, int kind, const QString &secret)
 {
@@ -1008,6 +1040,18 @@ void AppController::applyProxy()
     // Reconnect so the change takes effect on a live connection.
     bool wasConnected = m_session->state() != TelegramSession::Disconnected;
     if (wasConnected) m_session->disconnectFromServer();
+#ifdef SGM_S60V5
+    if (m_state == QLatin1String("login")) {
+        m_phoneTimer->stop();
+        m_wantOnline = false;
+        m_reconnect->stop();
+        m_session->cancelPhoneLogin();
+        m_loginError.clear();
+        setBusy(false);
+        emit loginChanged();
+        return;
+    }
+#endif
     if (m_wantOnline) { m_reconnect->stop(); m_reconnectDelay = ReconnectMinMs; m_reconnectTries = 0; connectSession(); }
 }
 QString AppController::myName() const { return m_session->selfName(); }

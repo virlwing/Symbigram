@@ -6,6 +6,10 @@ import sys
 import tempfile
 
 if __name__ == '__main__':
+    repo = Path(__file__).resolve().parents[2]
+    # This native path skips qmake, which normally regenerates the header.
+    subprocess.run([sys.executable, repo / 'tools/gen-credentials.py'],
+                   cwd=repo, check=True, stdout=subprocess.DEVNULL)
     dest = tempfile.mkdtemp(prefix='sg-voice-', dir='/tmp')
     print(dest, flush=True)
     for script in ('build.py', 'link.py', 'image.py', 'package.py'):

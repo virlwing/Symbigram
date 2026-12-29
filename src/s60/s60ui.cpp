@@ -14,6 +14,10 @@
 #include <QFontMetrics>
 #include <QKeyEvent>
 #include <QLabel>
+#include <QVBoxLayout>
+#include <QHBoxLayout>
+#include <QGridLayout>
+#include <QVariant>
 #include <QLineEdit>
 #include <QMenu>
 #include <QMessageBox>
@@ -580,7 +584,7 @@ void S60MessageDelegate::paint(QPainter *p, const QStyleOptionViewItem &option,
 S60Ui::S60Ui(AppController *app, QWidget *parent)
     : QWidget(parent), m_app(app), m_theme(s60Theme(false)), m_dark(false),
       m_chatDelegate(0), m_messageDelegate(0), m_chatList(0), m_messageList(0),
-      m_phone(0), m_code(0), m_password(0), m_composer(0), m_loginButton(0),
+      m_phone(0), m_code(0), m_password(0), m_composer(0), m_loginButton(0), m_proxyPanel(0),
       m_joinButton(0), m_callAnswer(0), m_callDecline(0), m_toast(0),
       m_noticeTimer(0), m_callTimer(0), m_page(LoginPage), m_tab(ChatsTab),
       m_softH(48), m_topH(38), m_chatHeaderH(56), m_composerH(46), m_messageWidth(360),
@@ -751,6 +755,8 @@ void S60Ui::refreshSoftKeys()
     } else if (m_page == LoginPage) {
         if (m_app->state() == QLatin1String("login") && loginStep() == 1)
             m_softLeft = tr("Back");
+        else if (m_app->state() == QLatin1String("login") && loginStep() == 0 && !m_app->codeBusy())
+            m_softLeft = m_app->proxyEnabled() ? tr("Proxy: On") : tr("Proxy");
         m_softRight = tr("Quit");
     } else {
         m_softLeft = tr("Options");
@@ -848,6 +854,7 @@ void S60Ui::layoutCallButtons()
 
 void S60Ui::layoutChildren()
 {
+    if (m_proxyPanel) m_proxyPanel->setGeometry(rect());
     const int w = width();
     const int h = height();
     m_softH = qBound(44, h / 12, 52);
@@ -987,7 +994,10 @@ bool S60Ui::onSoftKey(int x, int y, bool *left)
 void S60Ui::activateSoftKey(bool left)
 {
     const QString label = left ? m_softLeft : m_softRight;
-    if (label == tr("Options")) {
+    if (m_proxyPanel) return;
+    if (label == tr("Proxy") || label == tr("Proxy: On")) {
+        openProxy();
+    } else if (label == tr("Options")) {
         showOptionsMenu();
     } else if (label == tr("Send")) {
         onComposerReturnPressed();
@@ -1011,6 +1021,7 @@ void S60Ui::activateSoftKey(bool left)
 
 void S60Ui::mousePressEvent(QMouseEvent *event)
 {
+    if (m_proxyPanel) { event->accept(); return; }
     const QPoint pos = event->pos();
     bool left = false;
     if (onSoftKey(pos.x(), pos.y(), &left)) {
@@ -1030,6 +1041,8 @@ void S60Ui::mousePressEvent(QMouseEvent *event)
             const int row = settingsRowAt(pos.y());
             if (row == 1) {
                 setDark(!m_dark);
+            } else if (row == 2) {
+                openProxy();
             } else if (row == 3) {
                 confirmLogOut();
             } else if (row == 4) {
@@ -1044,6 +1057,10 @@ void S60Ui::mousePressEvent(QMouseEvent *event)
 
 void S60Ui::keyPressEvent(QKeyEvent *event)
 {
+    if (m_proxyPanel) {
+        if (event->key() == Qt::Key_Escape || event->key() == Qt::Key_Back) closeProxy();
+        return;
+    }
     if (event->key() == Qt::Key_Escape) {
         if (m_page == ChatPage) {
             m_tab = ChatsTab;
@@ -1314,6 +1331,208 @@ void S60Ui::onRefreshChats()
 {
     m_app->chats()->refresh();
     m_chatList->scrollToTop();
+}
+
+void S60Ui::openProxy()
+{
+    if (m_proxyPanel || m_app->codeBusy() || m_app->checkingPassword()) return;
+    m_proxyTarget = 0;
+    m_proxyPanel = new QWidget(this);
+    m_proxyPanel->setGeometry(rect());
+    m_proxyPanel->setAutoFillBackground(true);
+    QPalette pal = m_proxyPanel->palette();
+    pal.setColor(QPalette::Window, m_theme.window);
+    pal.setColor(QPalette::WindowText, m_theme.text);
+    m_proxyPanel->setPalette(pal);
+    QVBoxLayout *layout = new QVBoxLayout(m_proxyPanel);
+    layout->setContentsMargins(16, 14, 16, 12);
+    layout->setSpacing(4);
+    QLabel *title = new QLabel(tr("Telegram proxy"), m_proxyPanel);
+    title->setFont(uiFont(22, true));
+    layout->addWidget(title);
+    QHBoxLayout *types = new QHBoxLayout;
+    layout->addLayout(types);
+    const QStringList names = QStringList() << tr("Direct") << tr("SOCKS5") << tr("MTProto");
+    for (int i = 0; i < 3; ++i) {
+        QPushButton *b = m_modes[i] = new QPushButton(names.at(i), m_proxyPanel);
+        b->setCheckable(true);
+        b->setAutoExclusive(true);
+        b->setFocusPolicy(Qt::NoFocus);
+        b->setFixedHeight(42);
+        b->setFont(uiFont(13, true));
+        b->setStyleSheet(buttonStyle(m_theme, m_theme.softButton, m_theme.text)
+            + QString::fromLatin1("QPushButton:checked {background:%1;color:%2;border-color:%3;}")
+              .arg(m_theme.buttonBg.name()).arg(m_theme.buttonText.name()).arg(m_theme.buttonBg.darker(130).name()));
+        types->addWidget(b, 1);
+        connect(b, SIGNAL(clicked()), this, SLOT(updateProxyFields()));
+    }
+    const QStringList labels = QStringList() << tr("Server") << tr("Port") << tr("Username (optional)")
+        << tr("Password (optional)") << tr("MTProto secret");
+    const QStringList values = QStringList() << m_app->proxyHost() << m_app->proxyPort()
+        << m_app->proxyUser() << m_app->proxyPass() << m_app->proxySecret();
+    for (int i = 0; i < 5; ++i) {
+        QLabel *label = m_proxyLabels[i] = new QLabel(labels.at(i), m_proxyPanel);
+        label->setFont(uiFont(13, true));
+        layout->addWidget(label);
+        QLineEdit *edit = m_proxyFields[i] = new QLineEdit(m_proxyPanel);
+        edit->installEventFilter(this);
+        edit->setFixedHeight(40);
+        edit->setFocusPolicy(Qt::ClickFocus);
+        edit->setFont(uiFont(15));
+        edit->setStyleSheet(inputStyle(m_theme));
+        edit->setInputMethodHints(Qt::ImhNoAutoUppercase | Qt::ImhNoPredictiveText);
+        if (i >= 3) edit->setEchoMode(QLineEdit::Password);
+        edit->setText(values.at(i));
+        layout->addWidget(edit);
+    }
+    m_proxyFields[0]->setPlaceholderText(tr("IPv4 address or hostname"));
+    m_proxyFields[1]->setMaxLength(5);
+    m_proxyFields[1]->setInputMethodHints(Qt::ImhDigitsOnly);
+    m_proxyFields[4]->setPlaceholderText(tr("Hex or base64url"));
+    m_proxyHint = new QLabel(m_proxyPanel);
+    m_proxyHint->setWordWrap(true);
+    m_proxyHint->setFont(uiFont(13));
+    layout->addWidget(m_proxyHint);
+    layout->addStretch();
+    // EKA2L1 may deliver only digits from its host keyboard. These keys
+    // insert directly into the focused edit without invoking the S60 FEP.
+    m_proxyKeyboard = new QWidget(m_proxyPanel);
+    m_proxyKeyboard->setFixedHeight(166);
+    QGridLayout *grid = new QGridLayout(m_proxyKeyboard);
+    grid->setContentsMargins(0, 0, 0, 0);
+    grid->setSpacing(2);
+    const QString keyStyle = buttonStyle(m_theme, m_theme.softButton, m_theme.text)
+        + QLatin1String("QPushButton { padding: 0px; }");
+    for (int i = 0; i < 44; ++i) {
+        QPushButton *key = m_proxyKeys[i] = new QPushButton(m_proxyKeyboard);
+        key->setStyleSheet(keyStyle);
+        key->setFont(uiFont(14, true));
+        key->setFocusPolicy(Qt::NoFocus);
+        key->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Ignored);
+        if (i < 40) grid->addWidget(key, i / 10, i % 10);
+        else grid->addWidget(key, 4, i == 43 ? 8 : (i - 40) * 2, 1, i == 42 ? 4 : 2);
+        connect(key, SIGNAL(clicked()), this, SLOT(proxyKeyPressed()));
+    }
+    m_proxyKeys[42]->setText(tr("Space"));
+    m_proxyKeys[43]->setText(tr("Del"));
+    m_proxyKeys[43]->setAutoRepeat(true);
+    m_proxySymbols = m_proxyUpper = false;
+    updateProxyKeys();
+    layout->addWidget(m_proxyKeyboard);
+    QHBoxLayout *actions = new QHBoxLayout;
+    layout->addLayout(actions);
+    QPushButton *cancel = new QPushButton(tr("Cancel"), m_proxyPanel);
+    QPushButton *save = new QPushButton(tr("Save"), m_proxyPanel);
+    cancel->setStyleSheet(buttonStyle(m_theme, m_theme.softButton, m_theme.text));
+    save->setStyleSheet(buttonStyle(m_theme, m_theme.buttonBg, m_theme.buttonText));
+    cancel->setFixedHeight(44);
+    save->setFixedHeight(44);
+    actions->addWidget(cancel);
+    actions->addWidget(save);
+    connect(cancel, SIGNAL(clicked()), this, SLOT(closeProxy()));
+    connect(save, SIGNAL(clicked()), this, SLOT(saveProxy()));
+    m_modes[m_app->proxyEnabled() ? (m_app->proxyKind() == 1 ? 2 : 1) : 0]->setChecked(true);
+    updateProxyFields();
+    m_proxyPanel->show();
+    m_proxyPanel->raise();
+    m_proxyPanel->setFocus();
+}
+
+void S60Ui::updateProxyKeys()
+{
+    QString keys = QLatin1String("1234567890qwertyuiopasdfghjkl-zxcvbnm._/");
+    if (m_proxySymbols) keys = QLatin1String("!@#$%^&*()[]{}<>:;?=+~|\\,`'\"-_1234567890");
+    else if (m_proxyUpper) keys = keys.toUpper();
+    for (int i = 0; i < 40; ++i) {
+        const QString c = keys.mid(i, 1);
+        m_proxyKeys[i]->setText(c == QLatin1String("&") ? QLatin1String("&&") : c);
+        m_proxyKeys[i]->setProperty("character", c);
+    }
+    m_proxyKeys[40]->setText(m_proxyUpper ? QLatin1String("abc") : QLatin1String("ABC"));
+    m_proxyKeys[41]->setText(m_proxySymbols ? QLatin1String("abc") : QLatin1String("#+="));
+}
+
+bool S60Ui::eventFilter(QObject *object, QEvent *event)
+{
+    // On S60 even a NoFocus button can clear focus on pen down.
+    if (m_proxyPanel && (event->type() == QEvent::FocusIn || event->type() == QEvent::MouseButtonPress)) {
+        for (int i = 0; i < 5; ++i)
+            if (object == m_proxyFields[i]) m_proxyTarget = i;
+    }
+    return QWidget::eventFilter(object, event);
+}
+
+void S60Ui::proxyKeyPressed()
+{
+    if (!m_proxyPanel) return;
+    QObject *key = sender();
+    if (key == m_proxyKeys[40] || key == m_proxyKeys[41]) {
+        if (key == m_proxyKeys[40]) {
+            m_proxyUpper = !m_proxyUpper;
+            m_proxySymbols = false;
+        } else {
+            m_proxySymbols = !m_proxySymbols;
+            m_proxyUpper = false;
+        }
+        updateProxyKeys();
+        return;
+    }
+    QLineEdit *edit = m_proxyFields[m_proxyTarget];
+    if (!edit->isVisible()) return;
+    edit->setFocus(Qt::OtherFocusReason);
+    if (key == m_proxyKeys[43]) edit->backspace();
+    else {
+        const QString value = key == m_proxyKeys[42] ? QLatin1String(" ") : key->property("character").toString();
+        if (m_proxyTarget != 1 || (!value.isEmpty() && value.at(0).isDigit())) edit->insert(value);
+    }
+}
+
+void S60Ui::updateProxyFields()
+{
+    const bool direct = m_modes[0]->isChecked();
+    m_proxyKeyboard->setVisible(!direct);
+    m_proxyTarget = 0;
+    const bool mt = m_modes[2]->isChecked();
+    for (int i = 0; i < 5; ++i) {
+        const bool show = !direct && (i < 2 || (mt ? i == 4 : i != 4));
+        m_proxyLabels[i]->setVisible(show);
+        m_proxyFields[i]->setVisible(show);
+    }
+    m_proxyHint->setStyleSheet(QString::fromLatin1("color:%1").arg(m_theme.secondary.name()));
+    m_proxyHint->setText(direct ? tr("Connect directly to Telegram without a proxy.")
+        : tr("Use a trusted proxy. Saved locally. Call audio connects separately."));
+}
+
+void S60Ui::saveProxy()
+{
+    if (m_modes[0]->isChecked()) {
+        if (m_app->proxyEnabled()) m_app->setProxyEnabled(false);
+    } else {
+        const bool mt = m_modes[2]->isChecked();
+        const QString host = m_proxyFields[0]->text().trimmed();
+        const QString port = m_proxyFields[1]->text().trimmed();
+        const QString user = mt ? QString() : m_proxyFields[2]->text();
+        const QString pass = mt ? QString() : m_proxyFields[3]->text();
+        const QString secret = mt ? m_proxyFields[4]->text().trimmed() : QString();
+        const QString error = m_app->proxyValidationError(host, port, user, pass, mt, secret);
+        if (!error.isEmpty()) {
+            m_proxyHint->setStyleSheet(QString::fromLatin1("color:%1").arg(m_theme.failed.name()));
+            m_proxyHint->setText(error);
+            return;
+        }
+        m_app->saveProxy(true, host, port, user, pass, mt ? 1 : 0, secret);
+    }
+    closeProxy();
+}
+
+void S60Ui::closeProxy()
+{
+    if (!m_proxyPanel) return;
+    m_proxyPanel->hide();
+    m_proxyPanel->deleteLater();
+    m_proxyPanel = 0;
+    refreshUi();
+    focusForPage();
 }
 
 void S60Ui::onOpenSettings()
@@ -1661,8 +1880,10 @@ void S60Ui::paintSettings(QPainter &p)
             action = true;
             break;
         case 2:
-            title = tr("Connection");
-            subtitle = connectionLabel();
+            title = tr("Connection and proxy");
+            subtitle = connectionLabel() + QLatin1String(" / ") + (m_app->proxyEnabled()
+                ? (m_app->proxyKind() == 1 ? tr("MTProto") : tr("SOCKS5")) : tr("Direct"));
+            action = true;
             break;
         case 3:
             title = tr("Log out");

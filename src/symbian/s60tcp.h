@@ -46,21 +46,34 @@ class S60Tcp : public CActive
 
 public:
     explicit S60Tcp(MtprotoTransport &t)
-        : CActive(EPriorityStandard), transport(t), writer(*this), connected(false) {
+        : CActive(EPriorityStandard), transport(t), writer(*this), connected(false), resolving(false) {
         CActiveScheduler::Add(this);
     }
     ~S60Tcp() { abort(); }
-    void open(quint32 ip, quint16 port) {
+    void open(const QString &host, quint16 port) {
         TInt rc = server.Connect();
         if (!rc) rc = socket.Open(server, KAfInet, KSockStream, KProtocolInetTcp);
         if (rc) { error(rc); return; }
+        const quint32 ip = QHostAddress(host).toIPv4Address();
         address = TInetAddr(ip, port);
+        if (!ip) {
+            if (host.isEmpty() || host.size() > name.MaxLength()) { error(KErrArgument); return; }
+            rc = resolver.Open(server, KAfInet, KProtocolInetUdp);
+            if (rc) { error(rc); return; }
+            name.Copy(TPtrC(reinterpret_cast<const TUint16 *>(host.utf16()), host.size()));
+            resolving = true;
+            resolver.GetByName(name, entry, iStatus);
+            SetActive();
+            return;
+        }
         socket.Connect(address, iStatus);
         SetActive();
     }
     void abort() {
         writer.reset();
         Cancel();
+        if (resolving) resolver.Close();
+        resolving = false;
         socket.Close();
         server.Close();
         connected = false;
@@ -76,11 +89,22 @@ public:
 private:
     void error(TInt rc) { transport.fail(QObject::tr("TCP connection failed (%1).").arg(rc)); }
     void DoCancel() {
-        if (connected) socket.CancelRecv();
+        if (resolving) resolver.Cancel();
+        else if (connected) socket.CancelRecv();
         else socket.CancelConnect();
     }
     void RunL() {
         if (iStatus.Int()) { error(iStatus.Int()); return; }
+        if (resolving) {
+            resolving = false;
+            resolver.Close();
+            const TUint32 ip = TInetAddr::Cast(entry().iAddr).Address();
+            if (!ip) { error(KErrNotFound); return; }
+            address.SetAddress(ip);
+            socket.Connect(address, iStatus);
+            SetActive();
+            return;
+        }
         if (!connected) {
             connected = true;
             transport.onConnected();
@@ -100,6 +124,10 @@ private:
     RSocket socket;
     Writer writer;
     bool connected;
+    bool resolving;
+    RHostResolver resolver;
+    TNameEntry entry;
+    TBuf<253> name;
     TInetAddr address;
     TBuf8<8192> buffer;
     TSockXfrLength length;
