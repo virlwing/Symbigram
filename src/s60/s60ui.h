@@ -15,6 +15,7 @@
 #include <QTime>
 #include <QWidget>
 
+class MtprotoClient;
 class AppController;
 class QKeyEvent;
 class QLabel;
@@ -153,6 +154,11 @@ private slots:
     void openProxy();
     void closeProxy();
     void saveProxy();
+    void testMtProxy();
+    void proxyTestReady();
+    void proxyTestFailed(const QString &reason);
+    void proxyTestTimeout();
+    void resetProxyTest();
     void updateProxyFields();
     void proxyKeyPressed();
     void updateProxyKeys();
@@ -215,6 +221,8 @@ private:
     QLineEdit *m_composer;
     QPushButton *m_loginButton;
     QWidget *m_proxyPanel;
+    MtprotoClient *m_probe;
+    QPushButton *m_testButton;
     int m_proxyTarget;
     bool eventFilter(QObject *object, QEvent *event);
     QPushButton *m_modes[3];

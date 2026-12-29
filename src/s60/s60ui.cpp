@@ -3,6 +3,7 @@
 #include "s60ui.h"
 
 #include "appcontroller.h"
+#include "../core/mtprotoclient.h"
 #include "chatsmodel.h"
 #include "messagesmodel.h"
 
@@ -584,7 +585,7 @@ void S60MessageDelegate::paint(QPainter *p, const QStyleOptionViewItem &option,
 S60Ui::S60Ui(AppController *app, QWidget *parent)
     : QWidget(parent), m_app(app), m_theme(s60Theme(false)), m_dark(false),
       m_chatDelegate(0), m_messageDelegate(0), m_chatList(0), m_messageList(0),
-      m_phone(0), m_code(0), m_password(0), m_composer(0), m_loginButton(0), m_proxyPanel(0),
+      m_phone(0), m_code(0), m_password(0), m_composer(0), m_loginButton(0), m_proxyPanel(0), m_probe(0),
       m_joinButton(0), m_callAnswer(0), m_callDecline(0), m_toast(0),
       m_noticeTimer(0), m_callTimer(0), m_page(LoginPage), m_tab(ChatsTab),
       m_softH(48), m_topH(38), m_chatHeaderH(56), m_composerH(46), m_messageWidth(360),
@@ -1383,6 +1384,7 @@ void S60Ui::openProxy()
         edit->setInputMethodHints(Qt::ImhNoAutoUppercase | Qt::ImhNoPredictiveText);
         if (i >= 3) edit->setEchoMode(QLineEdit::Password);
         edit->setText(values.at(i));
+        connect(edit, SIGNAL(textEdited(QString)), this, SLOT(resetProxyTest()));
         layout->addWidget(edit);
     }
     m_proxyFields[0]->setPlaceholderText(tr("IPv4 address or hostname"));
@@ -1390,6 +1392,7 @@ void S60Ui::openProxy()
     m_proxyFields[1]->setInputMethodHints(Qt::ImhDigitsOnly);
     m_proxyFields[4]->setPlaceholderText(tr("Hex or base64url"));
     m_proxyHint = new QLabel(m_proxyPanel);
+    m_proxyHint->setTextFormat(Qt::PlainText);
     m_proxyHint->setWordWrap(true);
     m_proxyHint->setFont(uiFont(13));
     layout->addWidget(m_proxyHint);
@@ -1428,6 +1431,11 @@ void S60Ui::openProxy()
     cancel->setFixedHeight(44);
     save->setFixedHeight(44);
     actions->addWidget(cancel);
+    m_testButton = new QPushButton(tr("Test"), m_proxyPanel);
+    m_testButton->setFixedHeight(44);
+    m_testButton->setStyleSheet(cancel->styleSheet());
+    connect(m_testButton, SIGNAL(clicked()), this, SLOT(testMtProxy()));
+    actions->addWidget(m_testButton);
     actions->addWidget(save);
     connect(cancel, SIGNAL(clicked()), this, SLOT(closeProxy()));
     connect(save, SIGNAL(clicked()), this, SLOT(saveProxy()));
@@ -1490,6 +1498,8 @@ void S60Ui::proxyKeyPressed()
 void S60Ui::updateProxyFields()
 {
     const bool direct = m_modes[0]->isChecked();
+    resetProxyTest();
+    m_testButton->setVisible(m_modes[2]->isChecked());
     m_proxyKeyboard->setVisible(!direct);
     m_proxyTarget = 0;
     const bool mt = m_modes[2]->isChecked();
@@ -1501,6 +1511,64 @@ void S60Ui::updateProxyFields()
     m_proxyHint->setStyleSheet(QString::fromLatin1("color:%1").arg(m_theme.secondary.name()));
     m_proxyHint->setText(direct ? tr("Connect directly to Telegram without a proxy.")
         : tr("Use a trusted proxy. Saved locally. Call audio connects separately."));
+}
+
+void S60Ui::resetProxyTest()
+{
+    if (!m_proxyPanel) return;
+    if (m_probe) {
+        m_probe->disconnect(this);
+        m_probe->close();
+        m_probe->deleteLater();
+        m_probe = 0;
+    }
+    m_testButton->setEnabled(true);
+    m_proxyHint->clear();
+}
+
+void S60Ui::testMtProxy()
+{
+    if (!m_proxyPanel || m_probe || !m_modes[2]->isChecked()) return;
+    const QString host = m_proxyFields[0]->text().trimmed();
+    const QString port = m_proxyFields[1]->text().trimmed();
+    const QString secret = m_proxyFields[4]->text().trimmed();
+    const QString error = m_app->proxyValidationError(host, port, QString(), QString(), true, secret);
+    if (!error.isEmpty()) { proxyTestFailed(error); return; }
+
+    // A fresh, unsaved client only becomes ready after the DC key exchange.
+    // Never reuse the user's session or issue a login RPC.
+    m_probe = new MtprotoClient(m_proxyPanel);
+    m_testButton->setEnabled(false);
+    m_proxyHint->setStyleSheet(QString::fromLatin1("color:%1").arg(m_theme.secondary.name()));
+    m_proxyHint->setText(tr("Testing Telegram handshake..."));
+    connect(m_probe, SIGNAL(connected()), this, SLOT(proxyTestReady()));
+    connect(m_probe, SIGNAL(disconnected(QString)), this, SLOT(proxyTestFailed(QString)));
+    QTimer *timer = new QTimer(m_probe);
+    timer->setSingleShot(true);
+    connect(timer, SIGNAL(timeout()), this, SLOT(proxyTestTimeout()));
+    timer->start(60000);
+    m_probe->setObfuscation(AppController::decodeProxySecret(secret));
+    m_probe->connectToDc(host, port.toInt(), 2);
+}
+
+void S60Ui::proxyTestTimeout()
+{
+    if (m_probe && sender()->parent() == m_probe) proxyTestFailed(tr("Timed out."));
+}
+
+void S60Ui::proxyTestReady()
+{
+    if (!m_probe || sender() != m_probe) return;
+    resetProxyTest();
+    m_proxyHint->setText(tr("Telegram DC 2 handshake succeeded. Proxy not saved by test."));
+}
+
+void S60Ui::proxyTestFailed(const QString &reason)
+{
+    if (!m_proxyPanel) return;
+    resetProxyTest();
+    m_proxyHint->setStyleSheet(QString::fromLatin1("color:%1").arg(m_theme.failed.name()));
+    m_proxyHint->setText(tr("Test failed. %1").arg(reason.left(90)));
 }
 
 void S60Ui::saveProxy()
@@ -1528,6 +1596,7 @@ void S60Ui::saveProxy()
 void S60Ui::closeProxy()
 {
     if (!m_proxyPanel) return;
+    resetProxyTest();
     m_proxyPanel->hide();
     m_proxyPanel->deleteLater();
     m_proxyPanel = 0;

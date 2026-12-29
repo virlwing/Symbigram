@@ -210,6 +210,9 @@ public:
     /// 0 = SOCKS5, 1 = MTProto proxy.
     int proxyKind() const;
     QString proxySecret() const;
+    /// A hex or base64url secret as bytes; empty when it is neither.
+    static QByteArray decodeProxySecret(const QString &text);
+
     QString proxyValidationError(const QString &host, const QString &port, const QString &user,
                                  const QString &pass, bool mt, const QString &secret) const;
     QString myName() const;
@@ -398,8 +401,6 @@ private:
     /// the thumbnails follow the cache folder wherever the user puts it; it must run before the
     /// first Thumbnailer is built, because building one settles the path for the rest of the run.
     void applyThumbnailFolder();
-    /// A hex or base64url secret as bytes; empty when it is neither.
-    static QByteArray decodeProxySecret(const QString &text);
     /// Pulls server/port/secret (or SOCKS5 credentials) out of a proxy link into the m_pending*
     /// members. False with a reason in `error` when the link is unusable.
     bool parseProxyLink(const QString &link, QString *error);
