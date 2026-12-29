@@ -18,8 +18,11 @@
 #include "hal.h"
 #include "call_controller.h"
 #include "ice_agent.h"
+#include "turn_udp.h"
 #include "dtls_srtp.h"
 #include "srtp.h"
+#include "voice_rtcp.h"
+#include "reflector.h"
 #include "opus_codec.h"
 #include "voip_jitter.h"
 
@@ -64,6 +67,10 @@ typedef struct call_media {
     call_media_io io;
     call_controller ctrl;
     ice_agent ice;
+    turn_udp turn;
+    voice_rtcp rtcp;
+    reflector_port reflector;
+    int relay_only; /* Set before start when phoneCall disallows P2P. */
     hal_arena *arena;
     union {
         long double align;
@@ -138,19 +145,28 @@ int call_media_init(call_media *m, const hal_u8 key[CALL_KEY_SIZE],
                     int is_caller, const hal_addr *local_addr,
                     const call_media_io *io);
 
-/* Caller emits InitialSetup on its first successful call; callee is a no-op. */
 /* Optional: query this STUN server for a server-reflexive candidate.  Call
  * after init and before start; the host candidate is still advertised
  * immediately, and the srflx candidate is added later when the Binding
  * response arrives.  A missing/failed query does not fail the call. */
 int call_media_set_stun_server(call_media *m, const hal_addr *server);
 
+/* Set one random-tag IPv4 reflector before starting signaling. */
+int call_media_set_reflector(call_media *m, const hal_addr *server,
+                             unsigned int id, const hal_u8 peer_tag[16]);
+
+/* Optional IPv4 UDP TURN, configured once before start. Credentials are
+ * copied (1..127 bytes each). Direct candidates remain enabled. */
+int call_media_set_turn_server(call_media *m, const hal_addr *server,
+                               const char *user, const char *password);
+
+/* Caller emits InitialSetup on its first successful call; callee is a no-op. */
 int call_media_start(call_media *m);
 
 /* Feed one sealed updatePhoneCallSignalingData packet (duplicates are ignored). */
 int call_media_handle_signaling(call_media *m, const void *packet, hal_size len);
 
-/* Drive ICE, DTLS, RTP/RTCP-less audio, Opus and jitter; pass a monotonic ms. */
+/* Drive ICE, DTLS, RTP/RTCP audio, Opus and jitter; pass a monotonic ms. */
 int call_media_tick(call_media *m, hal_u32 now_ms);
 
 void call_media_destroy(call_media *m);

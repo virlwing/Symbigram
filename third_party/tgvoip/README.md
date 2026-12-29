@@ -63,10 +63,10 @@ and all fourteen tests passed on macOS before this status was written.
 | ICE candidates / STUN Binding | `engine/ice_stun.c`, `.h` | Pion-exact Binding request/response, HMAC-SHA1 integrity, CRC32 fingerprint, XOR-MAPPED-ADDRESS, IPv4 candidate parser; 32 checks |
 | host-candidate ICE agent | `engine/ice_agent.c`, `.h` | controlling checks, lite controlled responses, USE-CANDIDATE selection, retransmission, auth rejection, post-nomination STUN keepalives; 28 checks |
 | per-call certificate identity | `engine/call_identity.c`, `.h` | runtime ECDSA P-256 key and self-signed X.509 certificate, SHA-256 fingerprint; 17 checks |
-| call-media session | `engine/call_media.c`, `.h` | full controller + ICE + DTLS-SRTP + SRTP/RTP + Opus + jitter session with host callbacks, optional STUN server-reflexive gathering; 28 checks |
+| call-media session | `engine/call_media.c`, `.h` | full controller + ICE + DTLS-SRTP + SRTP/RTP + Opus + jitter session with host callbacks, STUN, TURN, UDP ReflectorPort and encrypted reports; 107 checks |
 | V2-to-DTLS call stack | `tests/test_call_stack.c` | signaling -> ICE nomination -> DTLS-SRTP; runtime-generated identities, fingerprints from V2 JSON, keying agreement; 31 checks |
 | DTLS-SRTP handshake | `engine/dtls_srtp.c`, `.h` | mbedtls DTLS 1.2, mutual ECDSA P-256 certificates, SHA-256 fingerprint check, `use_srtp` Aes128CmHmacSha1_80, key export |
-| SRTP | `engine/srtp.c`, `.h` | RTP protection, auth, ROC/wrap, 64-packet replay window |
+| SRTP | `engine/srtp.c`, `.h` | RTP and RTCP protection, separate keys and 64-packet replay windows |
 | Opus | `engine/opus_codec.c`, `.h` | Mono 8/16 kHz, 20 ms, complexity 0, in-band FEC, no DTX, PLC |
 | Jitter buffer | `engine/voip_jitter.c`, `.h` | Reordering, loss/PLC, duplicate/late drops, starvation/resume, fixed target depth |
 | End-to-end media | `tests/test_media.c` | PCM rings + Opus + RTP + SRTP + fake UDP + jitter, both directions |
@@ -101,11 +101,11 @@ PASS: 46 stateful control-channel checks
 PASS: 51 call-controller checks
 PASS: 32 ICE candidate/STUN checks
 PASS: 17 call-identity checks
-PASS: 28 call-media checks
+PASS: 107 call-media checks
 PASS: 28 ICE-agent checks
 PASS: 31 call-stack integration checks
 PASS: 42 DTLS-SRTP loopback checks
-PASS: 22 SRTP checks against tests/vectors/srtp_golden.txt
+PASS: 29 SRTP checks against tests/vectors/srtp_golden.txt
   8000 Hz: 100 frames, average 29.5 encoded bytes, decoded mean |x| 3687
   16000 Hz: 100 frames, average 36.1 encoded bytes, decoded mean |x| 5207
 PASS: 14 fixed-point Opus checks
@@ -114,7 +114,7 @@ PASS: 41 jitter-buffer checks
 PASS: 23 end-to-end media checks
 ```
 
-That is 455 harness assertions, all passing. CTest reports 14/14 tests passed.
+That is 541 harness assertions, all passing. CTest reports 14/14 tests passed.
 The counts are assertion counts, not code-coverage numbers.
 
 What the tests actually establish:
@@ -193,12 +193,16 @@ hidden behind the green tests.
    C code checks the 2048-bit shape, generator range and peer-value range, while
    the reference fixtures use the RFC 3526 safe prime. Production must validate
    the server-supplied group as the official clients do.
-3. **No STUN gathering, TURN or ReflectorPort yet.** A minimal IPv4 host-
-   candidate ICE agent now exists (controlling checks + lite controlled
-   responses), but srflx/relay gathering, TURN and Telegram's custom
-   ReflectorPort are absent. UDP demultiplexing into this agent and DTLS still
-   has to be wired; DTLS starts on a fixed pair of fake addresses. ReflectorPort
-   remains the largest missing connectivity piece.
+3. **Limited relay support.** The session gathers IPv4 host, STUN and
+   TURN candidates. Configure one UDP server with `call_media_set_turn_server`
+   after init and before start. The classic long-term credential flow uses
+   Allocate, CreatePermission, Refresh and Send/Data indications. Each local
+   path has separate ICE transactions. The caller gives direct checks an
+   800 ms head start after permissions arrive. The selected path is fixed
+   for the call. A two-endpoint simulator blocks direct packets and tests
+   relay-only audio. A second fixture tests the random-tag UDP reflector,
+   retries, synthetic candidate mapping and relay-only mode. No live relay, ICE restart,
+   channel binding, IPv6 or TCP/TLS relay has been validated here.
 4. **No official-client or Pion DTLS interop test yet.** DTLS is mbedtls to
    mbedtls, and SRTP is checked against Pion's golden packets. Pion/WebRTC
    DTLS interop and Telegram-network interop must be tested before trusting
@@ -208,12 +212,12 @@ hidden behind the green tests.
    ECDSA P-256 key and self-signed certificate securely, and must make the
    expected peer fingerprint mandatory (the API currently allows NULL for
    bring-up).
-6. **SRTP scope is deliberately narrow.** Only one profile
-   (SRTP_AES128_CM_HMAC_SHA1_80), RTP only, one SSRC per context, no MKI, no
-   SRTCP/RTCP, no AEAD GCM profile and no RFC 6904 RTP-header-extension
-   encryption. RTP header extensions and CSRCs are authenticated and left in
-   the clear. RTCP feedback required by tgcalls (for example transport-cc) and
-   SRTCP still need to be added.
+6. **SRTP and control reports.** AES128_CM_HMAC_SHA1_80 only, one audio
+   SSRC per context. SRTCP uses separate KDF labels and an explicit 31-bit
+   index. The index-1 fixture in tests/test_srtp.c matches Pion v3.0.12.
+   The voice session sends compound SR or RR with SDES CNAME and uses
+   relative NTP time. Feedback such as transport-cc, full RTCP bandwidth
+   scheduling, MKI, GCM and RTP header-extension encryption are absent.
 7. **Jitter buffer is Phase-2 simple.** One Opus packet per 20 ms frame, no
    DTX/zero-length packets, fixed target depth, no adaptive delay and no
    long-underrun resynchronisation. The call controller must decide when to

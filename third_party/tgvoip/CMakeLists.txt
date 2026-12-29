@@ -72,6 +72,7 @@ add_library(tgvoip_engine STATIC
     engine/call_crypto.c
     engine/call_identity.c
     engine/call_media.c
+    engine/turn_udp.c
     engine/call_signaling.c
     engine/call_control.c
     engine/call_controller.c
@@ -79,6 +80,8 @@ add_library(tgvoip_engine STATIC
     engine/ice_stun.c
     engine/ice_agent.c
     engine/srtp.c
+    engine/voice_rtcp.c
+    engine/reflector.c
 )
 target_include_directories(tgvoip_engine PUBLIC
     "${CMAKE_CURRENT_SOURCE_DIR}"

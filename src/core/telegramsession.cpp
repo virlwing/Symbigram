@@ -34,29 +34,59 @@ namespace
     const int MaxActiveDownloads = 3;
 
 #ifdef SGM_S60V5
-    /// Pick one Telegram-offered IPv4 STUN server for server-reflexive
-    /// candidate gathering. TURN-only connections are not used.
-    bool chooseStunServer(const QList<TgCallConnection> &connections, hal_addr *out)
+    bool reflectorEntry(const TgCallConnection &c)
     {
-        for (int i = 0; i < connections.size(); ++i) {
+        return c.kind == TgCallConnection::Legacy || c.username == QLatin1String("reflector");
+    }
+
+    void chooseMediaServers(const QList<TgCallConnection> &connections, CallMediaServers &out)
+    {
+        // Preserve the one-based rank even when a lower-ID relay is TCP-only.
+        QList<qint64> ids;
+        int i;
+        for (i = 0; i < connections.size(); ++i) {
             const TgCallConnection &c = connections.at(i);
-            if (c.kind != TgCallConnection::WebRtc || !c.stun
-                || c.port <= 0 || c.port > 65535 || c.ip.isEmpty())
-                continue;
+            if (reflectorEntry(c) && !ids.contains(c.id)) ids.append(c.id);
+        }
+        qSort(ids);
+        for (i = 0; i < connections.size(); ++i) {
+            const TgCallConnection &c = connections.at(i);
+            if (c.tcp || c.port <= 0 || c.port > 65535 || c.ip.isEmpty()) continue;
             const QHostAddress address(c.ip);
             if (address.protocol() != QAbstractSocket::IPv4Protocol) continue;
             const quint32 v = address.toIPv4Address();
-            if (v == 0u) continue;
-            memset(out, 0, sizeof(*out));
-            out->family = HAL_ADDR_IPV4;
-            out->port = quint16(c.port);
-            out->ip[0] = quint8(v >> 24);
-            out->ip[1] = quint8(v >> 16);
-            out->ip[2] = quint8(v >> 8);
-            out->ip[3] = quint8(v);
-            return true;
+            if (!v) continue;
+            hal_addr a;
+            memset(&a, 0, sizeof(a));
+            a.family = HAL_ADDR_IPV4;
+            a.port = quint16(c.port);
+            for (int j = 0; j < 4; ++j) a.ip[j] = quint8(v >> (24-8*j));
+            if (reflectorEntry(c)) {
+                const int rank = ids.indexOf(c.id) + 1;
+                if (rank > 255 || (out.reflectorId && out.reflectorId <= unsigned(rank))) continue;
+                QByteArray tag = c.peerTag;
+                if (c.kind == TgCallConnection::WebRtc) {
+                    if (c.password.size() != 32) continue;
+                    tag = QByteArray::fromHex(c.password.toLatin1());
+                }
+                if (tag.size() != 16) continue;
+                out.reflectorId = unsigned(rank);
+                out.reflector = a;
+                out.peerTag = tag;
+                continue;
+            }
+            if (c.stun && !out.hasStun) {
+                out.stun = a;
+                out.hasStun = true;
+            }
+            if (!c.turn || out.hasTurn || c.username.isEmpty() || c.password.isEmpty() ||
+                c.username.toUtf8().size() >= 128 || c.password.toUtf8().size() >= 128 ||
+                c.username.contains(QChar(0)) || c.password.contains(QChar(0))) continue;
+            out.turn = a;
+            out.hasTurn = true;
+            out.username = c.username.toUtf8();
+            out.password = c.password.toUtf8();
         }
-        return false;
     }
 #endif
 }
@@ -3209,6 +3239,7 @@ void TelegramSession::handlePhoneCall(const TlObject &o)
                 c.password = co.str("password");
             } else {
                 c.kind = TgCallConnection::Legacy;
+                c.tcp = co.flag("flags", 0);
                 c.peerTag = co.bytes("peer_tag");
             }
             conns.append(c);
@@ -3229,10 +3260,10 @@ void TelegramSession::handlePhoneCall(const TlObject &o)
 #ifdef SGM_S60V5
         delete m_callMedia;
         m_callMedia = new CallMediaBridge(this, this);
-        hal_addr stunServer;
-        const bool haveStun = chooseStunServer(conns, &stunServer);
-        if (!m_callMedia->start(m_call->key(), m_call->role() == PhoneCall::Caller,
-                                haveStun ? &stunServer : 0)) {
+        CallMediaServers servers;
+        servers.p2p = o.flag("flags", 5);
+        chooseMediaServers(conns, servers);
+        if (!m_callMedia->start(m_call->key(), m_call->role() == PhoneCall::Caller, servers)) {
             emit log(QLatin1String("call: media bridge unavailable, using signaling only"));
             delete m_callMedia;
             m_callMedia = 0;

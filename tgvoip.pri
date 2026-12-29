@@ -10,6 +10,9 @@ SOURCES += \
     $$TGVOIP_DIR/engine/call_crypto.c \
     $$TGVOIP_DIR/engine/call_identity.c \
     $$TGVOIP_DIR/engine/call_media.c \
+    $$TGVOIP_DIR/engine/reflector.c \
+    $$TGVOIP_DIR/engine/voice_rtcp.c \
+    $$TGVOIP_DIR/engine/turn_udp.c \
     $$TGVOIP_DIR/engine/call_signaling.c \
     $$TGVOIP_DIR/engine/call_control.c \
     $$TGVOIP_DIR/engine/call_controller.c \

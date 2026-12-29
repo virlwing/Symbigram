@@ -10,6 +10,7 @@
 #include "call_media.h"
 #include "hal.h"
 #include "hal_sim.h"
+#include "mbedtls_compat.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -46,7 +47,9 @@ typedef struct endpoint {
     hal_addr local;
     struct endpoint *peer;
     hal_u32 events[16];
-    int event_count;
+    hal_u8 registered[16];
+    int hellos;
+    int event_count, permission, corrupted, authenticated_requests;
 } endpoint;
 
 static endpoint ep_caller;
@@ -84,10 +87,118 @@ static int signaling_send(void *ctx, const hal_u8 *packet, hal_size len)
     return queue_push(&e->peer->signaling_in, packet, len);
 }
 
+/* Independent fixture for alice:test:pass. Only relay-to-relay traffic
+ * reaches the peer. Both allocations use port 50000 on different IPs. */
+static int relay_mode, refreshed, released, forwarded, blocked;
+static hal_addr server;
+static const hal_u8 key16[16] = {
+    0x8d,0x67,0xe4,0x87,0xa9,0x2c,0x59,0xbf,
+    0xa4,0x71,0x70,0x52,0xd3,0x45,0xef,0xf7
+};
+
+static int fake_turn(endpoint *e, const hal_u8 *p, hal_size len)
+{
+    static const hal_u8 challenge[] = {
+        0,9,0,4,0,0,4,1, 0,20,0,4,'t','e','s','t',
+        0,21,0,4,'a','b','c','d'
+    };
+    static const hal_u8 relay[] = {0,22,0,8,0,1,0xe2,0x42,0xe1,0x12,0xa6,0x42};
+    static const hal_u8 life[] = {0,13,0,4,0,0,0,2};
+    const mbedtls_md_info_t *md = mbedtls_md_info_from_type(MBEDTLS_MD_SHA1);
+    hal_u8 r[PKTMAX], digest[20];
+    hal_size n = 20u, i;
+    int permitted = 0;
+    if (len < 20u || len > sizeof(r) || p[0] || 20u + 256u*p[2] + p[3] != len)
+        return HAL_ERR_INVAL;
+    memcpy(r, p, 20u);
+    r[0] = 1;
+    if (p[1] == 0x16u) {
+        if (len < 36u || !e->permission || !e->peer->permission ||
+            p[21] != 18 || p[33] != 19 || memcmp(p + 24, relay + 4, 7u) ||
+            p[31] != (0x42u ^ e->peer->local.ip[3])) return HAL_OK;
+        memcpy(r, p, len);
+        r[1] = 0x17;
+        r[31] = (hal_u8)(0x42u ^ e->local.ip[3]);
+        forwarded++;
+        return queue_push(&e->peer->udp_in, r, len);
+    }
+    if (p[1] == 3 && len == 36u) {
+        if (p[21] != 25 || p[24] != 17) return HAL_ERR_INVAL;
+        r[1] = 0x13;
+        r[3] = sizeof(challenge);
+        memcpy(r + 20, challenge, sizeof(challenge));
+        return queue_push(&e->udp_in, r, 20u + sizeof(challenge));
+    }
+    if (len < 44u || p[len-23] != 8 || p[len-21] != 20 ||
+        mbedtls_md_hmac(md, key16, 16u, p, len-24u, digest) ||
+        memcmp(digest, p+len-20u, 20u)) return HAL_ERR_INVAL;
+    if (p[1] == 3) {
+        e->authenticated_requests++;
+        memcpy(r + n, relay, 12u);
+        r[n+11] ^= e->local.ip[3];
+        n += 12u;
+        memcpy(r + n, relay, 12u);
+        r[n+1] = 32;
+        n += 12u;
+    } else if (p[1] == 8) {
+        for (i = 20u; i + 12u <= len && p[i+1] == 18; i += 12u)
+            if (!memcmp(p+i+4, relay+4, 7u) &&
+                p[i+11] == (0x42u ^ e->peer->local.ip[3])) permitted = 1;
+        e->permission = permitted;
+    } else if (p[1] == 4) {
+        if (!p[26] && !p[27]) { released++; return HAL_OK; }
+        refreshed++;
+    } else return HAL_ERR_INVAL;
+    if (p[1] != 8) {
+        memcpy(r+n, life, 8u);
+        n += 8u;
+    }
+    r[3] = (hal_u8)(n + 4u);
+    r[n] = 0; r[n+1] = 8; r[n+2] = 0; r[n+3] = 20;
+    if (mbedtls_md_hmac(md, key16, 16u, r, n, r+n+4)) return HAL_ERR_IO;
+    if (p[1] == 3 && !e->corrupted) {
+        /* Drop the first legitimate answer. A forged MAC must not suffice. */
+        r[n+4] ^= 1u;
+        e->corrupted = 1;
+    }
+    return queue_push(&e->udp_in, r, n+24u);
+}
+
+/* Echo the special control marker, then forward intact addressed frames.
+ * Drop the first hello so premature advertising and missing retries fail. */
+static int fake_reflector(endpoint *e, const hal_u8 *p, hal_size n)
+{
+    static const hal_u8 suffix[24] = {
+        255,255,255,255,255,255,255,255,255,255,255,255,254,255,255,255,
+        0,0,0,0,0,0,0,123
+    };
+    hal_size payload;
+    if (n == 40u && !memcmp(p+16, suffix, 24u)) {
+        if (++e->hellos == 1) return HAL_OK;
+        memcpy(e->registered, p, 16u);
+        return queue_push(&e->udp_in, p, 28u);
+    }
+    if (n < 24u || memcmp(e->peer->registered, p, 16u) ||
+        memcmp(e->registered+12, p+16, 4u) || p[20] || p[21]) return HAL_ERR_INVAL;
+    payload = (hal_size)p[22]*256u + p[23];
+    if (!payload || n != 24u + ((payload+3u)&~3u)) return HAL_ERR_INVAL;
+    forwarded++;
+    return queue_push(&e->peer->udp_in, p, n);
+}
+
 static int udp_send(void *ctx, const hal_addr *to, const void *data, hal_size len)
 {
     endpoint *e = (endpoint *)ctx;
 
+    if (relay_mode == 2) {
+        if (to->port != server.port || memcmp(to->ip, server.ip, 4u)) {
+            blocked++;
+            return HAL_ERR_IO;
+        }
+        return fake_reflector(e, (const hal_u8 *)data, len);
+    }
+    if (relay_mode && to->port == server.port)
+        return fake_turn(e, (const hal_u8 *)data, len);
     /* Tiny fake STUN server: reply to plain Binding probes sent to
      * 10.0.0.99:3478 with a mapped address.  All other datagrams go to the
      * peer endpoint as before. */
@@ -106,6 +217,7 @@ static int udp_send(void *ctx, const hal_addr *to, const void *data, hal_size le
             return queue_push(&e->udp_in, response, response_len);
         return HAL_OK;
     }
+    if (relay_mode) { blocked++; return HAL_OK; }
     return queue_push(&e->peer->udp_in, data, len);
 }
 
@@ -113,7 +225,7 @@ static int udp_recv(void *ctx, hal_addr *from, void *buf, hal_size cap, hal_size
 {
     endpoint *e = (endpoint *)ctx;
     int rc = queue_pop(&e->udp_in, buf, cap, len);
-    if (rc == HAL_OK) *from = e->peer->local;
+    if (rc == HAL_OK) *from = relay_mode ? server : e->peer->local;
     return rc;
 }
 
@@ -241,7 +353,7 @@ static int setup_endpoint(endpoint *e, endpoint *peer, int caller,
     return call_media_init(&e->media, key, caller, &e->local, &io);
 }
 
-int main(void)
+static int run_call(void)
 {
     hal_u8 key[CALL_KEY_SIZE];
     hal_s16 mic_a[CALL_MEDIA_FRAME_SAMPLES];
@@ -287,6 +399,28 @@ int main(void)
     CHECK(call_media_set_stun_server(&ep_caller.media, &stun) == HAL_OK
           && call_media_set_stun_server(&ep_callee.media, &stun) == HAL_OK,
           "STUN server configured for both endpoints");
+    if (relay_mode == 2) {
+        static const hal_u8 tag[16] = {1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16};
+        server = stun;
+        server.port = 599;
+        ep_caller.media.relay_only = ep_callee.media.relay_only = 1;
+        CHECK(call_media_set_reflector(&ep_caller.media, &server, 3, tag) == HAL_OK &&
+              call_media_set_reflector(&ep_callee.media, &server, 3, tag) == HAL_OK,
+              "configure reflector");
+        CHECK(reflector_candidate(&ep_caller.media.reflector,
+              "candidate:4 1 udp 100 reflector-1-42.reflector 599 typ relay") == HAL_ERR_INVAL &&
+              reflector_candidate(&ep_caller.media.reflector,
+              "candidate:4 1 udp 100 reflector-3-4294967296.reflector 599 typ relay") == HAL_ERR_INVAL,
+              "reject mismatched reflector ID and overflowing tag");
+    } else if (relay_mode) {
+        server = stun;
+        server.port = 3479u;
+        CHECK(call_media_set_turn_server(&ep_caller.media, &server, "reflector", "pass")
+              == HAL_ERR_INVAL, "reject proprietary relay");
+        CHECK(call_media_set_turn_server(&ep_caller.media, &server, "alice", "pass") == HAL_OK &&
+              call_media_set_turn_server(&ep_callee.media, &server, "alice", "pass") == HAL_OK,
+              "TURN configured");
+    }
     CHECK(ep_caller.media.audio_ssrc != 0u && ep_caller.media.video_ssrc != 0u,
           "caller SSRCs are non-zero");
     CHECK(ep_callee.media.audio_ssrc != 0u && ep_callee.media.video_ssrc != 0u,
@@ -319,13 +453,22 @@ int main(void)
     }
     CHECK(!call_media_has_failed(&ep_caller.media)
           && !call_media_has_failed(&ep_callee.media), "no handshake failure");
-    CHECK(ep_caller.media.local_candidate_sent && ep_callee.media.local_candidate_sent,
-          "both sent explicit host candidates");
-    CHECK(ep_caller.media.gather_done && ep_callee.media.gather_done
-          && ep_caller.media.reflexive_valid && ep_callee.media.reflexive_valid,
-          "both learned a server-reflexive address");
-    CHECK(ep_caller.media.srflx_candidate_sent && ep_callee.media.srflx_candidate_sent,
-          "both advertised a srflx candidate");
+    if (relay_mode == 2) {
+        CHECK(!ep_caller.media.local_candidate_sent && !ep_callee.media.local_candidate_sent &&
+              !ep_caller.media.gather_attempts && !ep_callee.media.gather_attempts && !blocked,
+              "relay-only mode suppresses host signaling, STUN and direct UDP");
+        CHECK(ep_caller.hellos >= 2 && ep_callee.hellos >= 2 &&
+              ep_caller.media.reflector.ice.selected && ep_callee.media.reflector.ice.selected,
+              "reflector handshake retries and nomination");
+    } else {
+        CHECK(ep_caller.media.local_candidate_sent && ep_callee.media.local_candidate_sent,
+              "both sent explicit host candidates");
+        CHECK(ep_caller.media.gather_done && ep_callee.media.gather_done
+              && ep_caller.media.reflexive_valid && ep_callee.media.reflexive_valid,
+              "both learned a server-reflexive address");
+        CHECK(ep_caller.media.srflx_candidate_sent && ep_callee.media.srflx_candidate_sent,
+              "both advertised a srflx candidate");
+    }
     CHECK(ep_caller.media.ice_selected_seen && ep_callee.media.ice_selected_seen,
           "both ICE agents selected a pair");
     CHECK(ep_caller.media.dtls_done && ep_callee.media.dtls_done,
@@ -341,6 +484,14 @@ int main(void)
                 ep_callee.media.failed, ep_callee.media.failed_rc);
     }
 
+    /* Receive-only interval first, then start both microphones. */
+    for (i = 0; i < 10; ++i) {
+        hal_sim_advance_ms(20u);
+        if (call_media_tick(&ep_caller.media, hal_now_ms()) != HAL_OK ||
+            call_media_tick(&ep_callee.media, hal_now_ms()) != HAL_OK) break;
+    }
+    CHECK(ep_caller.media.rtcp.rr_received && ep_callee.media.rtcp.rr_received,
+          "SRTCP receiver reports before capture");
     for (i = 0; i < FRAMES; i++) {
         fill_tone(mic_a, CALL_MEDIA_FRAME_SAMPLES, &phase_a, 23u, 12000L);
         fill_tone(mic_b, CALL_MEDIA_FRAME_SAMPLES, &phase_b, 47u, 8000L);
@@ -361,6 +512,12 @@ int main(void)
         hal_sim_advance_ms(20u);
     }
 
+    CHECK(ep_caller.media.rtcp.sr_received && ep_callee.media.rtcp.sr_received &&
+          ep_caller.media.rtcp.peer_packets && ep_callee.media.rtcp.peer_octets,
+          "SRTCP sender reports and payload statistics");
+    CHECK(ep_caller.media.rtcp.blocks && ep_callee.media.rtcp.blocks &&
+          !ep_caller.media.rtcp.drops && !ep_callee.media.rtcp.drops,
+          "authenticated reception blocks both ways");
     CHECK(ep_caller.media.frames_sent >= 30u && ep_callee.media.frames_sent >= 30u,
           "both sides encoded and sent audio frames");
     CHECK(ep_caller.media.rtp_received >= 15u && ep_callee.media.rtp_received >= 15u,
@@ -386,6 +543,37 @@ int main(void)
            ep_callee.media.frames_played, ep_callee.media.rtp_drops,
            energy_b, samples_b);
 
+    if (relay_mode == 2) {
+        hal_u8 invalid[28];
+        hal_size size = sizeof(invalid);
+        reflector_port *r = &ep_caller.media.reflector;
+        memset(invalid, 0, sizeof(invalid));
+        memcpy(invalid, r->tag, 16u);
+        memcpy(invalid+16, r->remote, 4u);
+        invalid[23] = 8;
+        CHECK(reflector_receive(&ep_caller.media, &server, invalid, &size) == 1,
+              "reject truncated reflector payload");
+        invalid[23] = 4;
+        invalid[16] ^= 1;
+        CHECK(reflector_receive(&ep_caller.media, &server, invalid, &size) == 1,
+              "reject mismatched sender tag");
+        CHECK(forwarded > 240 && !blocked, "all media through reflector framing");
+    } else if (relay_mode) {
+        CHECK(ep_caller.media.turn.selected && ep_callee.media.turn.selected,
+              "both selected relays");
+        CHECK(blocked && forwarded > 200, "direct traffic blocked and voice relayed");
+        CHECK(ep_caller.authenticated_requests >= 2 && ep_callee.authenticated_requests >= 2,
+              "bad integrity response forced both Allocate retransmissions");
+        CHECK(refreshed >= 2, "short allocations refreshed");
+        CHECK(ep_caller.media.turn.advertised && ep_callee.media.turn.advertised,
+              "both relay candidates signaled");
+        hal_sim_advance_ms(3000u);
+        CHECK(call_media_tick(&ep_caller.media, hal_now_ms()) == HAL_ERR_TIMEOUT &&
+              call_media_has_failed(&ep_caller.media) &&
+              !call_media_is_media_active(&ep_caller.media),
+              "expired selected relay clears active voice state");
+
+    }
     call_media_destroy(&ep_caller.media);
     hal_audio_stop(ep_caller.audio);
     hal_audio_close(ep_caller.audio);
@@ -393,10 +581,28 @@ int main(void)
     hal_audio_stop(ep_callee.audio);
     hal_audio_close(ep_callee.audio);
 
+    if (relay_mode == 1) CHECK(released == 2, "both allocations released");
     if (checks_failed != 0) {
         fprintf(stderr, "%d of %d call-media checks failed\n", checks_failed, checks_run);
         return 1;
     }
-    printf("PASS: %d call-media checks\n", checks_run);
+    if (relay_mode == 2) printf("PASS: %d call-media checks\n", checks_run);
     return 0;
+}
+
+int main(void)
+{
+    voice_rtcp stats;
+    memset(&stats, 0, sizeof(stats));
+    voice_note_rtp(&stats, 65535u, 0xfffffc40u, 100u);
+    voice_note_rtp(&stats, 0u, 0u, 120u);
+    voice_note_rtp(&stats, 1u, 960u, 140u);
+    CHECK(stats.highest == 65537u && stats.received == 3 && !stats.jitter16,
+          "RTP timestamp and sequence wrap in RTCP reports");
+    if (run_call()) return 1;
+    relay_mode = 1;
+    if (run_call()) return 1;
+    relay_mode = 2;
+    forwarded = blocked = 0;
+    return run_call();
 }

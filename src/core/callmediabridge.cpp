@@ -18,7 +18,7 @@ CallMediaBridge::~CallMediaBridge()
 }
 
 bool CallMediaBridge::start(const QByteArray &key, bool isCaller,
-                             const hal_addr *stunServer)
+                            const CallMediaServers &servers)
 {
     hal_addr addrs[8];
     hal_size count = 0;
@@ -95,9 +95,18 @@ bool CallMediaBridge::start(const QByteArray &key, bool isCaller,
         stop();
         return false;
     }
-    if (stunServer != 0) {
-        /* Optional NAT aid: a missing STUN answer only means host-only ICE. */
-        (void)call_media_set_stun_server(m_media, stunServer);
+    m_media->relay_only = !servers.p2p;
+    if (servers.p2p && servers.hasStun)
+        (void)call_media_set_stun_server(m_media, &servers.stun);
+    if (servers.hasTurn)
+        (void)call_media_set_turn_server(m_media, &servers.turn,
+                                         servers.username.constData(), servers.password.constData());
+    if (servers.reflectorId && servers.peerTag.size() == 16)
+        (void)call_media_set_reflector(m_media, &servers.reflector, servers.reflectorId,
+                         reinterpret_cast<const hal_u8 *>(servers.peerTag.constData()));
+    if (!servers.p2p && !m_media->turn.enabled && !m_media->reflector.id) {
+        stop();
+        return false;
     }
     /* InitialSetup is emitted synchronously from call_media_start(), and its
      * signaling callback checks isActive(), so mark the bridge active first. */
@@ -149,7 +158,8 @@ QString CallMediaBridge::statusText() const
 {
     if (!m_active) return QLatin1String("Call signaling only");
     if (m_media == 0) return QLatin1String("Call signaling only");
-    if (m_media->media_started) return QLatin1String("Encrypted voice");
+    if (call_media_has_failed(m_media)) return QLatin1String("Call signaling only");
+    if (mediaActive()) return QLatin1String("Encrypted voice");
     if (m_media->dtls_done) return QLatin1String("Securing audio...");
     if (m_media->ice_selected_seen) return QLatin1String("Finding a path...");
     return QLatin1String("Connecting media...");

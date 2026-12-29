@@ -5,7 +5,7 @@
  * pairs; this module implements the packet transform itself (AES-128-CM key
  * derivation and encryption, HMAC-SHA1-80 authentication, ROC handling and a
  * 64-packet receive replay window). One context handles one direction and one
- * SSRC, which matches a single audio stream. SRTCP is not implemented yet.
+ * SSRC, which matches a single audio stream. SRTCP uses separate contexts and replay windows.
  *
  * The RTP header, CSRC list and RTP header extensions are authenticated but
  * left in the clear (standard SRTP, no RFC 6904 header-extension encryption,
@@ -45,6 +45,15 @@ int voip_srtp_create(voip_srtp **out, hal_arena *arena,
                      const hal_u8 master_key[VOIP_SRTP_MASTER_KEY_LEN],
                      const hal_u8 master_salt[VOIP_SRTP_MASTER_SALT_LEN],
                      int direction);
+
+/* RFC 3711 SRTCP. Separate instance per SSRC/direction, same master
+ * material as SRTP. Encrypted packets only. Buffers must not overlap. */
+int voip_srtcp_create(voip_srtp **out, hal_arena *arena,
+                      const hal_u8 *key, const hal_u8 *salt, int direction);
+int voip_srtcp_protect(voip_srtp *ctx, const hal_u8 *in, hal_size n,
+                       hal_u8 *out, hal_size cap, hal_size *written);
+int voip_srtcp_unprotect(voip_srtp *ctx, const hal_u8 *in, hal_size n,
+                         hal_u8 *out, hal_size cap, hal_size *written);
 
 void voip_srtp_destroy(voip_srtp *srtp);
 

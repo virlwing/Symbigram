@@ -360,6 +360,35 @@ static void test_out_of_order(const srtp_vectors *v)
     destroy_contexts(arena, send_ctx, recv_ctx);
 }
 
+/* Pion srtp/v3 v3.0.12 starts at index 1. Our first report uses 0. */
+static void test_control(const srtp_vectors *v)
+{
+    static const hal_u8 report[] = {0x80,0xc9,0x00,0x01,0x11,0x22,0x33,0x44,0x81,0xca,0x00,0x03,0x11,0x22,0x33,0x44,0x01,0x04,0x61,0x62,0x63,0x64,0x00,0x00};
+    static const hal_u8 pion[] = {0x80,0xc9,0x00,0x01,0x11,0x22,0x33,0x44,0x68,0x3b,0x5e,0x2e,0x88,0xfe,0xb8,0x07,0xc2,0x6f,0x8b,0x7c,0xe9,0x1f,0x48,0x41,0x80,0x00,0x00,0x01,0xc1,0xac,0x39,0xb7,0xc7,0xf6,0x5b,0xf9,0x88,0xfd};
+    hal_arena *arena;
+    voip_srtp *tx = NULL, *rx = NULL;
+    hal_u8 first[64], packet[64], out[64];
+    hal_size n = 0, m = 0, k = 0;
+    int ok = hal_arena_init(&arena, arena_storage.bytes, sizeof(arena_storage.bytes)) == HAL_OK &&
+        voip_srtcp_create(&tx, arena, v->master_key, v->master_salt, VOIP_SRTP_DIRECTION_SEND) == HAL_OK &&
+        voip_srtcp_create(&rx, arena, v->master_key, v->master_salt, VOIP_SRTP_DIRECTION_RECEIVE) == HAL_OK;
+    CHECK(ok, "SRTCP contexts");
+    if (!ok) return;
+    CHECK(voip_srtcp_protect(tx, report, sizeof(report), first, sizeof(first), &m) == HAL_OK &&
+          m == sizeof(pion) && first[27] == 0, "initial SRTCP index zero");
+    CHECK(voip_srtcp_protect(tx, report, sizeof(report), packet, sizeof(packet), &n) == HAL_OK &&
+          n == sizeof(pion) && !memcmp(packet, pion, n), "Pion SRTCP vector");
+    packet[9] ^= 1;
+    CHECK(voip_srtcp_unprotect(rx, packet, n, out, sizeof(out), &k) == HAL_ERR_INVAL && !k,
+          "reject modified SRTCP ciphertext");
+    CHECK(voip_srtcp_unprotect(rx, pion, sizeof(pion), out, sizeof(out), &k) == HAL_OK &&
+          k == sizeof(report) && !memcmp(out, report, k), "Pion packet after forgery");
+    CHECK(voip_srtcp_unprotect(rx, first, m, out, sizeof(out), &k) == HAL_OK, "reordered report");
+    CHECK(voip_srtcp_unprotect(rx, first, m, out, sizeof(out), &k) == HAL_ERR_INVAL,
+          "reject SRTCP replay");
+    destroy_contexts(arena, tx, rx);
+}
+
 int main(int argc, char **argv)
 {
     srtp_vectors v;
@@ -371,6 +400,7 @@ int main(int argc, char **argv)
         return 1;
     }
 
+    test_control(&v);
     test_vectors(&v);
     test_replay_and_tamper(&v);
     test_out_of_order(&v);

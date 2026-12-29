@@ -12,7 +12,7 @@ struct voip_srtp {
     mbedtls_md_context_t hmac;
     hal_u8 session_salt[VOIP_SRTP_MASTER_SALT_LEN];
     hal_u8 auth_key[20];
-    int direction;
+    int direction, control;
 
     int seen_any;
     hal_u32 roc;
@@ -115,10 +115,10 @@ static int srtp_kdf(const hal_u8 master_key[VOIP_SRTP_MASTER_KEY_LEN],
     return HAL_OK;
 }
 
-int voip_srtp_create(voip_srtp **out, hal_arena *arena,
+static int create_context(voip_srtp **out, hal_arena *arena,
                      const hal_u8 master_key[VOIP_SRTP_MASTER_KEY_LEN],
                      const hal_u8 master_salt[VOIP_SRTP_MASTER_SALT_LEN],
-                     int direction)
+                     int direction, int control)
 {
     voip_srtp *s;
     hal_u8 session_key[VOIP_SRTP_MASTER_KEY_LEN];
@@ -144,23 +144,24 @@ int voip_srtp_create(voip_srtp **out, hal_arena *arena,
     }
     memset(s, 0, sizeof(*s));
     s->direction = direction;
+    s->control = control;
     memset(session_key, 0, sizeof(session_key));
 
     mbedtls_aes_init(&s->ctr_aes);
     mbedtls_md_init(&s->hmac);
     rc = HAL_OK;
 
-    rc = srtp_kdf(master_key, master_salt, SRTP_KDF_LABEL_ENCRYPTION,
+    rc = srtp_kdf(master_key, master_salt, (hal_u8)(SRTP_KDF_LABEL_ENCRYPTION + (control ? 3u : 0u)),
                   session_key, sizeof(session_key));
     if (rc != HAL_OK) {
         goto fail;
     }
-    rc = srtp_kdf(master_key, master_salt, SRTP_KDF_LABEL_SALT,
+    rc = srtp_kdf(master_key, master_salt, (hal_u8)(SRTP_KDF_LABEL_SALT + (control ? 3u : 0u)),
                   s->session_salt, sizeof(s->session_salt));
     if (rc != HAL_OK) {
         goto fail;
     }
-    rc = srtp_kdf(master_key, master_salt, SRTP_KDF_LABEL_AUTH,
+    rc = srtp_kdf(master_key, master_salt, (hal_u8)(SRTP_KDF_LABEL_AUTH + (control ? 3u : 0u)),
                   s->auth_key, sizeof(s->auth_key));
     if (rc != HAL_OK) {
         goto fail;
@@ -411,7 +412,7 @@ static int srtp_auth_tag(voip_srtp *ctx, const hal_u8 *authed,
     if (ret == 0) {
         ret = mbedtls_md_hmac_update(&ctx->hmac, authed, (size_t)authed_len);
     }
-    if (ret == 0) {
+    if (ret == 0 && !ctx->control) {
         ret = mbedtls_md_hmac_update(&ctx->hmac, roc_bytes, sizeof(roc_bytes));
     }
     if (ret == 0) {
@@ -454,7 +455,7 @@ int voip_srtp_protect_rtp(voip_srtp *srtp,
     }
     *out_len = 0;
     if (srtp == NULL || rtp == NULL || out == NULL ||
-        srtp->direction != VOIP_SRTP_DIRECTION_SEND) {
+        srtp->control || srtp->direction != VOIP_SRTP_DIRECTION_SEND) {
         return HAL_ERR_INVAL;
     }
     if (rtp_len > ((hal_size)-1) - VOIP_SRTP_AUTH_TAG_LEN ||
@@ -513,7 +514,7 @@ int voip_srtp_unprotect_rtp(voip_srtp *srtp,
     }
     *out_len = 0;
     if (srtp == NULL || srtp_pkt == NULL || out == NULL ||
-        srtp->direction != VOIP_SRTP_DIRECTION_RECEIVE) {
+        srtp->control || srtp->direction != VOIP_SRTP_DIRECTION_RECEIVE) {
         return HAL_ERR_INVAL;
     }
     if (srtp_len < VOIP_SRTP_AUTH_TAG_LEN) {
@@ -557,5 +558,67 @@ int voip_srtp_unprotect_rtp(voip_srtp *srtp,
 
     srtp_receive_state_update(srtp, info.seq, guess_roc, diff);
     *out_len = plain_len;
+    return HAL_OK;
+}
+
+int voip_srtp_create(voip_srtp **out, hal_arena *arena,
+                     const hal_u8 key[VOIP_SRTP_MASTER_KEY_LEN],
+                     const hal_u8 salt[VOIP_SRTP_MASTER_SALT_LEN], int direction)
+{
+    return create_context(out, arena, key, salt, direction, 0);
+}
+
+int voip_srtcp_create(voip_srtp **out, hal_arena *arena,
+                      const hal_u8 *key, const hal_u8 *salt, int direction)
+{
+    return create_context(out, arena, key, salt, direction, 1);
+}
+
+/* The first eight octets are clear. The explicit E/index word is covered by
+ * the MAC, with no implicit ROC suffix. Split the 31-bit index for AES-CM. */
+int voip_srtcp_protect(voip_srtp *c, const hal_u8 *in, hal_size n,
+                       hal_u8 *out, hal_size cap, hal_size *written)
+{
+    hal_u32 index;
+    if (!written) return HAL_ERR_INVAL;
+    *written = 0;
+    if (!c || !c->control || c->direction != VOIP_SRTP_DIRECTION_SEND ||
+        !in || !out || n < 8u || (n & 3u) || n > 65520u ||
+        (in[0] >> 6) != 2u || c->roc > 0x7fffffffu) return HAL_ERR_INVAL;
+    if (cap < n + 14u) return HAL_ERR_NOMEM;
+    index = c->roc;
+    memcpy(out, in, 8u);
+    if (srtp_ctr_xor(c, read_be32(in+4), index >> 16, (hal_u16)index,
+                     in+8, n-8u, out+8) != HAL_OK) return HAL_ERR_IO;
+    write_be32(out+n, 0x80000000u | index);
+    if (srtp_auth_tag(c, out, n+4u, 0, out+n+4) != HAL_OK) return HAL_ERR_IO;
+    c->roc++;
+    *written = n + 14u;
+    return HAL_OK;
+}
+
+int voip_srtcp_unprotect(voip_srtp *c, const hal_u8 *in, hal_size n,
+                         hal_u8 *out, hal_size cap, hal_size *written)
+{
+    hal_u8 tag[VOIP_SRTP_AUTH_TAG_LEN];
+    hal_u32 index;
+    hal_s32 diff;
+    if (!written) return HAL_ERR_INVAL;
+    *written = 0;
+    if (!c || !c->control || c->direction != VOIP_SRTP_DIRECTION_RECEIVE ||
+        !in || !out || n < 22u || n > 65534u || (in[0] >> 6) != 2u)
+        return HAL_ERR_INVAL;
+    n -= 14u;
+    if ((n & 3u) || cap < n || !(in[n] & 128u)) return HAL_ERR_INVAL;
+    index = read_be32(in+n) & 0x7fffffffu;
+    diff = (hal_s32)index - (hal_s32)c->roc;
+    if (!srtp_replay_allowed(c, diff) ||
+        srtp_auth_tag(c, in, n+4u, 0, tag) != HAL_OK ||
+        !srtp_tags_equal(tag, in+n+4, sizeof(tag))) return HAL_ERR_INVAL;
+    memcpy(out, in, 8u);
+    if (srtp_ctr_xor(c, read_be32(in+4), index >> 16, (hal_u16)index,
+                     in+8, n-8u, out+8) != HAL_OK) return HAL_ERR_IO;
+    srtp_receive_state_update(c, 0, index, diff);
+    *written = n;
     return HAL_OK;
 }

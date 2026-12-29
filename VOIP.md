@@ -90,9 +90,9 @@ The call protocol is audio-only: the video flag is zero in `requestCall` and
   app-side AES source was renamed `src/core/aesctr.cpp` so it no longer collides with
   mbedtls `aes.c` as `aes.o`. All 80 active mbedtls sources also passed a cpp.exe
   preflight under the project include paths before the link.
-- The vendored C89 engine's host suite passes 14/14 tests / 455 checks, including
+- The vendored C89 engine's host suite passes 14/14 tests / 541 checks, including
   52 checks for tgcalls V2 InitialSetup, Candidates, MediaState and
-  NegotiateChannels JSON, 17 for runtime-generated ECDSA P-256 call identities, 28 for the call-media session (controller, ICE, optional STUN server-reflexive gathering, DTLS-SRTP, SRTP/RTP, Opus and jitter over host callbacks), 46 for the stateful control channel (gotd-exact
+  NegotiateChannels JSON, 17 for runtime-generated ECDSA P-256 call identities, 107 for the call-media session (direct and forced-relay ICE, STUN gathering, DTLS-SRTP, SRTP/RTP, Opus and jitter over host callbacks), 46 for the stateful control channel (gotd-exact
   sequences/acks, chaining, replay and forged packets), 51 for the two-role
   call-setup controller (setup/candidates/negotiation, remote-offer-first path,
   SSRC capture and ACK draining), 32 for Pion-exact ICE STUN Binding messages,
@@ -105,15 +105,47 @@ The call protocol is audio-only: the video flag is zero in `requestCall` and
 - The self-signed `Symbigram_1.0.162.sis` installs on the EKA2L1 Nokia X6-00
   (RM-559, S60v5) and launches. The startup screen paints with the custom
   softkey bar and no native S60 panes.
-- EKA2L1 does not complete Qt's network-session open, so the app uses the
-  20-second S60 startup fallback there. When the phone login fields appear,
-  EKA2L1's patched S60 virtual-keyboard plugin (`avkonfep.dll`) raises an
-  access violation. Sign-in, the chat list, message view, settings and call
-  screen therefore remain untested in the emulator; this is an emulator
-  limitation rather than a result from a real X6.
+- In the last emulator run, both stock and patched `avkonfep.dll` crashed
+  before the 20-second network fallback. Sign-in and live calls remain untested.
 - No live Telegram sign-in or call was performed for this release: the tree
   still contains dummy API credentials. The MTProto/call core is covered by
   the CLI self-test above.
+
+## Relays and control reports (host verified only)
+
+The S60 bridge selects the first usable IPv4 WebRTC entry with the TURN flag
+and credentials. It skips legacy peer tags and the reserved reflector username.
+A separate STUN entry can share the same address. The engine uses classic
+long-term authentication, allocation refresh, peer permissions and Send/Data
+indications. It tries direct ICE first and pins DTLS, SRTP and keepalives to
+the selected path. Loss of an active allocation ends media.
+
+The simulated server drops direct traffic and corrupts the first authenticated
+Allocate reply. Both peers retransmit, advertise relays, refresh and exchange
+audio. The test checks expiry and best-effort deallocation. No external server
+was contacted. One UDP allocation is supported. There is no failover after
+nomination. The local 1.0.162 voice test SIS includes TURN, ReflectorPort and
+RTCP/SRTCP. The published package and older engine test SIS predate them.
+
+References: [Telegram WebRTC fields](https://core.telegram.org/constructor/phoneConnectionWebrtc),
+[TURN](https://www.rfc-editor.org/rfc/rfc8656.html) and
+[Reflector framing discussion](https://github.com/gotd/td/issues/1757).
+The UDP ReflectorPort implementation supports one random-tag reflector.
+The bridge chooses the lowest eligible IPv4 UDP rank, assuming a one-based
+ordering of distinct signed reflector IDs, including TCP entries for ranking.
+That mapping still needs validation with a real Telegram client. The port
+uses the shared 12-byte prefix, little-endian random tags, registration
+pings, synthetic relay names and padded data frames. A dedicated ICE
+checklist keeps those names out of DNS. When phoneCall flag 5 is clear,
+the bridge suppresses host and srflx signaling, direct checks and STUN.
+
+All three simulated paths exchange SRTCP-protected Sender and Receiver
+Reports with SDES CNAME. Reports use relative NTP time, 48 kHz RTP timing,
+packet and payload counts, loss, jitter, LSR and DLSR. Separate replay
+windows and keys protect RTP and RTCP. The SRTCP transform agrees with
+Pion v3.0.12. Transport-wide feedback and full scheduling remain open.
+The test reflector drops the first registration and rejects direct traffic.
+Its results do not establish Telegram interoperability.
 
 ## Not implemented yet
 
@@ -122,11 +154,11 @@ The call protocol is audio-only: the video flag is zero in `requestCall` and
    jitter). The S60 `CallMediaBridge` opens HAL UDP/audio and drives it from a 20 ms
    `QTimer`; on an established S60 call `TelegramSession` hands it the V2 packets
    and uses it instead of `CallSignaling` when it can start, otherwise it falls back
-   to signaling-only mode. The bridge compiles and links, and the SIS installs and
-   launches, but a **live call has not been placed**: EKA2L1 blocks at login and no
-   real X6/account was available. Telegram-provided IPv4 STUN servers are used for
-   server-reflexive candidates when present; TURN and Telegram ReflectorPort are not
-   implemented.
+   to signaling-only mode. The voice test SIS reached the connection screen on
+   EKA2L1's X6-00 profile. An emulator access violation prevented further
+   validation. **No live call was placed.** Telegram-provided IPv4 STUN servers are used for
+   server-reflexive candidates when present. Standard UDP TURN still needs live
+   testing, as do ReflectorPort and RTCP with an official client.
 2. **Call audio I/O.** The HAL rings are driven by the bridge in that path, and the
    S60 Options menu now exposes **Mute** when media is active (captured PCM becomes
    silence in the continuing RTP stream, with a muted status line). No live call has
@@ -144,7 +176,7 @@ The call protocol is audio-only: the video flag is zero in `requestCall` and
 
 - Validate the already-compiled S60 `CallMediaBridge` on a real call: complete
   login, place a call to a second account, check audio both ways, and measure CPU,
-  memory and latency on the X6. Then add TURN/ReflectorPort connectivity and RTCP.
+  memory and latency on the X6. Validate both relays and RTCP with an official client.
 - Exercise the S60 frontend on a real X6 or an emulator with working S60v5
   virtual-keyboard support, then measure memory against the 128 MB device.
 - Render attachments and rich message text in the S60 delegates.

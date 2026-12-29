@@ -14,7 +14,7 @@
 struct TgCallConnection
 {
     enum Kind { Legacy, WebRtc };
-    TgCallConnection() : kind(Legacy), id(0), port(0), turn(false), stun(false) {}
+    TgCallConnection() : kind(Legacy), id(0), port(0), turn(false), stun(false), tcp(false) {}
     Kind kind;
     qint64 id;
     QString ip;
@@ -23,6 +23,7 @@ struct TgCallConnection
     QByteArray peerTag;      ///< legacy phoneConnection reflector tag
     bool turn;               ///< phoneConnectionWebrtc
     bool stun;
+    bool tcp;
     QString username;
     QString password;
 };

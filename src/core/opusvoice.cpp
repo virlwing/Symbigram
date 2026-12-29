@@ -136,7 +136,7 @@ Encoded encode(const QByteArray &pcm16, int inRate, int channels, QString *error
     opus_encoder_ctl(enc, OPUS_GET_LOOKAHEAD(&lookahead));
     const int preSkip48 = int(qint64(lookahead) * 48000 / inRate);
 
-    OggWriter w(qint32(Crypto::randomUInt64()));
+    OggWriter w(static_cast<qint32>(Crypto::randomUInt64()));
     QByteArray head("OpusHead");
     head.append(char(1)).append(char(channels));
     head.append(char(preSkip48 & 0xff)).append(char((preSkip48 >> 8) & 0xff));

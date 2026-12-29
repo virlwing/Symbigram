@@ -1,5 +1,5 @@
 /* One voice-call media session. Strict C89, no OS or Qt dependencies. */
-#include "call_media.h"
+#include "turn_internal.h"
 #include "call_identity.h"
 #include "call_signaling.h"
 
@@ -92,10 +92,30 @@ static int ice_send(void *user, const hal_addr *to, const void *data, hal_size l
     return m->io.udp_send(m->io.ctx, to, data, len);
 }
 
-static int dtls_send(void *user, const void *data, hal_size len)
+enum { DIRECT = 0, CONSUMED = 1, TURN = 2, REFLECTOR = 3 };
+
+static int active_route(call_media *m)
+{
+    if (m->reflector.ice.selected) return REFLECTOR;
+    return m->turn.selected ? TURN : DIRECT;
+}
+
+static ice_agent *agent_for(call_media *m, int route)
+{
+    if (route == REFLECTOR) return &m->reflector.ice;
+    return route == TURN ? &m->turn.ice : &m->ice;
+}
+
+static ice_agent_send_fn sender_for(int route)
+{
+    if (route == REFLECTOR) return reflector_send;
+    return route == TURN ? turn_send : ice_send;
+}
+
+static int selected_send(void *user, const void *data, hal_size len)
 {
     call_media *m = (call_media *)user;
-    return m->io.udp_send(m->io.ctx, &m->selected_remote, data, len);
+    return sender_for(active_route(m))(m, &m->selected_remote, data, len);
 }
 
 static int dtls_recv(void *user, void *buf, hal_size cap, hal_size *len)
@@ -187,6 +207,10 @@ static int apply_pending(call_media *m)
     if (!m->ice_remote_set) {
         rc = ice_agent_set_remote(&m->ice, m->ctrl.remote_ufrag, m->ctrl.remote_pwd);
         if (rc != HAL_OK) return fail(m, rc);
+        if (m->turn.enabled)
+            ice_agent_set_remote(&m->turn.ice, m->ctrl.remote_ufrag, m->ctrl.remote_pwd);
+        if (m->reflector.id)
+            ice_agent_set_remote(&m->reflector.ice, m->ctrl.remote_ufrag, m->ctrl.remote_pwd);
         m->ice_remote_set = 1;
     }
     while (m->remote_candidate_count > 0u) {
@@ -200,11 +224,18 @@ static int apply_pending(call_media *m)
                     * sizeof(m->remote_candidates[0]));
         }
         m->remote_candidate_count--;
+        if (strstr(sdp, " reflector-")) {
+            if (reflector_candidate(&m->reflector, sdp) != HAL_OK)
+                m->remote_candidates_dropped++;
+            continue;
+        }
         rc = ice_candidate_parse(sdp, &candidate);
         if (rc == HAL_OK) rc = ice_agent_add_remote_candidate(&m->ice, &candidate);
+        if (rc == HAL_OK && m->turn.enabled)
+            ice_agent_add_remote_candidate(&m->turn.ice, &candidate);
         if (rc != HAL_OK) m->remote_candidates_dropped++;
     }
-    if (m->ctrl.local_setup_sent && !m->local_candidate_sent) {
+    if (!m->relay_only && m->ctrl.local_setup_sent && !m->local_candidate_sent) {
         rc = call_controller_add_candidate(&m->ctrl, m->local_candidate_sdp);
         if (rc != HAL_OK) return fail(m, rc);
         m->local_candidate_sent = 1;
@@ -218,7 +249,9 @@ static int apply_pending(call_media *m)
 
 static void note_ice_selected(call_media *m)
 {
-    if (!m->ice_selected_seen && ice_agent_is_selected(&m->ice, NULL)) {
+    if (!m->ice_selected_seen &&
+        (m->ice.selected || m->turn.ice.selected || m->reflector.ice.selected)) {
+        m->turn.selected = m->turn.ice.selected;
         m->ice_selected_seen = 1;
         emit_event(m, CALL_MEDIA_EVENT_ICE_SELECTED, 0);
     }
@@ -241,7 +274,7 @@ static int start_dtls(call_media *m)
     int rc;
 
     if (m->dtls_created) return HAL_OK;
-    if (!ice_agent_is_selected(&m->ice, &m->selected_remote)) return HAL_OK;
+    if (!ice_agent_is_selected(agent_for(m, active_route(m)), &m->selected_remote)) return HAL_OK;
     if (call_signal_fingerprint_sha256(m->ctrl.remote_fp, m->remote_fp) != HAL_OK)
         return fail(m, HAL_ERR_INVAL);
 
@@ -261,7 +294,7 @@ static int start_dtls(call_media *m)
         cfg.peer_transport_id_len = sizeof(peer_id);
     }
     io.ctx = m;
-    io.send = dtls_send;
+    io.send = selected_send;
     io.recv = dtls_recv;
     io.now_ms = now_ms_cb;
     cfg.io = io;
@@ -301,7 +334,10 @@ static int export_keys(call_media *m)
     rc = voip_srtp_create(&m->srtp_in, m->arena, recv_key, recv_salt,
                           VOIP_SRTP_DIRECTION_RECEIVE);
     if (rc != HAL_OK) return fail(m, rc);
-    return HAL_OK;
+    rc = voip_srtcp_create(&m->rtcp.tx, m->arena, send_key, send_salt, VOIP_SRTP_DIRECTION_SEND);
+    if (rc == HAL_OK)
+        rc = voip_srtcp_create(&m->rtcp.rx, m->arena, recv_key, recv_salt, VOIP_SRTP_DIRECTION_RECEIVE);
+    return rc == HAL_OK ? HAL_OK : fail(m, rc);
 }
 
 static int start_media(call_media *m)
@@ -329,6 +365,7 @@ static int start_media(call_media *m)
         m->rtp_ts = get_be32(rnd);
     else
         m->rtp_ts = 0u;
+    m->rtcp.next = m->io.now_ms(m->io.ctx) + 100u;
     m->media_started = 1;
     emit_event(m, CALL_MEDIA_EVENT_MEDIA_ACTIVE, 0);
     return HAL_OK;
@@ -354,7 +391,7 @@ static void handle_rtp(call_media *m, const hal_u8 *packet, hal_size len)
 
     hal_u8 plain[CALL_MEDIA_MAX_DTLS_PACKET];
 
-    if (!m->media_started) return;
+    if (!m->media_started || len < 12u || get_be32(packet+8) != m->ctrl.peer_audio_ssrc) return;
     rc = voip_srtp_unprotect_rtp(m->srtp_in, packet, len, plain,
                                  sizeof(plain), &payload_len);
     if (rc != HAL_OK) {
@@ -402,6 +439,7 @@ static void handle_rtp(call_media *m, const hal_u8 *packet, hal_size len)
     }
     seq = get_be16(plain + 2u);
     ts = get_be32(plain + 4u);
+    voice_note_rtp(&m->rtcp, seq, ts, m->io.now_ms(m->io.ctx));
     rc = voip_jitter_push(m->jitter, seq, ts, plain + header_len,
                           payload_len - header_len);
     if (rc == HAL_OK) m->rtp_received++;
@@ -410,19 +448,24 @@ static void handle_rtp(call_media *m, const hal_u8 *packet, hal_size len)
 
 static int drain_udp(call_media *m)
 {
-    hal_u8 buf[CALL_MEDIA_MAX_DTLS_PACKET];
+    hal_u8 buf[CALL_MEDIA_MAX_DTLS_PACKET + 64u];
     hal_u32 i;
     ice_stun_message stun;
 
     for (i = 0u; i < 64u; i++) {
         hal_addr from;
         hal_size len = 0u;
+        int route;
         int rc = m->io.udp_recv(m->io.ctx, &from, buf, sizeof(buf), &len);
 
         if (rc == HAL_ERR_AGAIN) break;
         if (rc != HAL_OK) return fail(m, rc);
         if (len == 0u) continue;
-        if (m->gather_enabled && !m->gather_done && ice_stun_is_message(buf, len)
+        route = reflector_receive(m, &from, buf, &len);
+        if (!route) route = turn_receive(m, &from, buf, &len);
+        if (route == CONSUMED || len > CALL_MEDIA_MAX_DTLS_PACKET ||
+            (route == DIRECT && m->relay_only)) continue;
+        if (!route && m->gather_enabled && !m->gather_done && ice_stun_is_message(buf, len)
             && ice_stun_parse(buf, len, &stun) == HAL_OK && stun.is_success
             && memcmp(stun.transaction, m->gather_tx, ICE_STUN_TX_LEN) == 0) {
             if (stun.has_xor_mapped && stun.xor_mapped.family == HAL_ADDR_IPV4
@@ -433,15 +476,23 @@ static int drain_udp(call_media *m)
             m->gather_done = 1;
             continue;
         }
+        if (m->ice_selected_seen) {
+            const hal_addr *peer = &agent_for(m, active_route(m))->selected_remote;
+            if (route != active_route(m) || from.port != peer->port ||
+                memcmp(from.ip, peer->ip, 4u)) continue;
+        } else if (!ice_stun_is_message(buf, len)) continue;
         if (ice_stun_is_message(buf, len)) {
-            rc = ice_agent_handle_datagram(&m->ice, &from, buf, len,
-                                           m->io.now_ms(m->io.ctx), ice_send, m);
+            rc = ice_agent_handle_datagram(agent_for(m, route), &from, buf, len,
+                                           m->io.now_ms(m->io.ctx), sender_for(route), m);
+            note_ice_selected(m);
             if (rc != HAL_OK && rc != HAL_ERR_INVAL && rc != HAL_ERR_UNSUPPORTED)
                 return fail(m, rc);
         } else if (buf[0] >= 20u && buf[0] <= 63u) {
             queue_dtls(m, buf, len);
         } else if (buf[0] >= 128u && buf[0] <= 191u) {
-            handle_rtp(m, buf, len);
+            if (len >= 2u && buf[1] >= 192u && buf[1] <= 223u)
+                voice_read_rtcp(m, buf, len, m->io.now_ms(m->io.ctx));
+            else handle_rtp(m, buf, len);
         }
     }
     return HAL_OK;
@@ -501,12 +552,15 @@ static int send_audio_frame(call_media *m)
     rc = voip_srtp_protect_rtp(m->srtp_out, rtp, rtp_len, protected_packet,
                                sizeof(protected_packet), &protected_len);
     if (rc != HAL_OK) return fail(m, rc);
-    rc = m->io.udp_send(m->io.ctx, &m->selected_remote, protected_packet,
-                        protected_len);
-    if (rc == HAL_ERR_AGAIN) return HAL_OK;
-    if (rc != HAL_OK) return fail(m, rc);
+    /* A protected packet consumes its sequence number even on backpressure. */
     m->rtp_seq = (hal_u16)(m->rtp_seq + 1u);
     m->rtp_ts += 960u;
+    rc = selected_send(m, protected_packet, protected_len);
+    if (rc == HAL_ERR_AGAIN) return HAL_OK;
+    if (rc != HAL_OK) return fail(m, rc);
+    m->rtcp.octets += (hal_u32)opus_len;
+    m->rtcp.last_tx_ts = m->rtp_ts - 960u;
+    m->rtcp.last_tx_ms = m->io.now_ms(m->io.ctx);
     m->frames_sent++;
     return HAL_OK;
 }
@@ -638,11 +692,10 @@ int call_media_tick(call_media *m, hal_u32 now_ms)
 
     if (m == NULL || !m->initialized) return HAL_ERR_INVAL;
     if (m->failed) return m->failed_rc;
-    (void)now_ms;
 
     rc = apply_pending(m);
     if (rc != HAL_OK) return rc;
-    if (m->gather_enabled && !m->gather_done && m->gather_attempts < 2u
+    if (!m->relay_only && m->gather_enabled && !m->gather_done && m->gather_attempts < 2u
         && (m->gather_attempts == 0u
             || (hal_s32)(now_ms - m->gather_next_ms) >= 0)) {
         hal_u8 probe[20];
@@ -658,7 +711,14 @@ int call_media_tick(call_media *m, hal_u32 now_ms)
             }
         }
     }
-    rc = ice_agent_poll(&m->ice, now_ms, ice_send, m);
+    rc = turn_poll(m, now_ms);
+    if (rc != HAL_OK) return fail(m, rc);
+    rc = reflector_poll(m, now_ms);
+    if (rc != HAL_OK) return fail(m, rc);
+    if (m->relay_only && (!m->turn.enabled || m->turn.failed) &&
+        (!m->reflector.id || m->reflector.failed)) return fail(m, HAL_ERR_TIMEOUT);
+    if (!m->relay_only && active_route(m) == DIRECT)
+        rc = ice_agent_poll(&m->ice, now_ms, ice_send, m);
     if (rc != HAL_OK) return fail(m, rc);
     note_ice_selected(m);
     if (m->ice_selected_seen && !m->dtls_created) {
@@ -677,6 +737,8 @@ int call_media_tick(call_media *m, hal_u32 now_ms)
     if (m->media_started) {
         rc = send_audio_frame(m);
         if (rc != HAL_OK) return rc;
+        rc = voice_send_rtcp(m, now_ms, sender_for(active_route(m)));
+        if (rc != HAL_OK) return fail(m, rc);
         rc = play_audio_frame(m);
         if (rc != HAL_OK) return rc;
     } else if (m->dtls_done && m->negotiated) {
@@ -689,10 +751,14 @@ int call_media_tick(call_media *m, hal_u32 now_ms)
 void call_media_destroy(call_media *m)
 {
     if (m == NULL) return;
+    if (m->turn.enabled) turn_close(m);
     if (m->dtls != NULL) {
         voip_dtls_destroy(m->dtls);
         m->dtls = NULL;
     }
+    voip_srtp_destroy(m->rtcp.tx);
+    voip_srtp_destroy(m->rtcp.rx);
+    m->rtcp.tx = m->rtcp.rx = NULL;
     if (m->srtp_out != NULL) {
         voip_srtp_destroy(m->srtp_out);
         m->srtp_out = NULL;
@@ -719,7 +785,7 @@ void call_media_destroy(call_media *m)
 
 int call_media_is_media_active(const call_media *m)
 {
-    return (m != NULL && m->media_started) ? 1 : 0;
+    return (m != NULL && !m->failed && m->media_started) ? 1 : 0;
 }
 
 int call_media_has_failed(const call_media *m)

@@ -1,0 +1,20 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+#ifndef TGVOIP_REFLECTOR_H
+#define TGVOIP_REFLECTOR_H
+#include "ice_agent.h"
+typedef struct reflector_port {
+    ice_agent ice;
+    hal_addr server;
+    hal_u8 tag[16], remote[4], wire[2076];
+    hal_u32 next, check_at;
+    unsigned int id, attempts;
+    int ready, advertised, failed, have_peer;
+} reflector_port;
+
+struct call_media;
+int reflector_candidate(reflector_port *r, const char *sdp);
+int reflector_poll(struct call_media *m, hal_u32 now);
+int reflector_send(void *ctx, const hal_addr *to, const void *data, hal_size n);
+int reflector_receive(struct call_media *m, const hal_addr *from,
+                      hal_u8 *data, hal_size *n);
+#endif
