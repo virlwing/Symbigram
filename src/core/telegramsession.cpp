@@ -3213,10 +3213,10 @@ void TelegramSession::handlePhoneCall(const TlObject &o)
                              o.longOr("admin_id"), o.longOr("participant_id"));
         const QByteArray gB = o.bytes("g_b");
         if (!m_call->completeAsCaller(gB, m_dhG, m_dhP)) {
-            emit log(QLatin1String("call: g_b did not produce the expected shared key"));
+            emit log(QString::fromLatin1("call: rejected answer (%1 bytes)").arg(gB.size()));
             send(DiscardCall, TgApi::phoneDiscardCall(m_call->callId(), m_call->accessHash(), 0,
                                                       Tl::PhoneCallDiscardReasonHangup));
-            clearCurrentCall(tr("Call setup failed: the encryption key did not match."), true);
+            clearCurrentCall(tr("Call failed. Invalid answer key (%1 bytes).").arg(gB.size()), true);
             break;
         }
         send(ConfirmCall, TgApi::phoneConfirmCall(m_call->callId(), m_call->accessHash(),
@@ -3254,12 +3254,13 @@ void TelegramSession::handlePhoneCall(const TlObject &o)
             conns.append(c);
         }
         const QByteArray publicValue = o.bytes("g_a_or_b");
-        if (!m_call->finishEstablished(publicValue, m_dhG, m_dhP, o.longOr("key_fingerprint"),
+        if (!o.has("key_fingerprint") || !m_call->finishEstablished(publicValue, m_dhG, m_dhP, o.longOr("key_fingerprint"),
                                        conns, o.intOr("start_date"))) {
-            emit log(QLatin1String("call: key fingerprints mismatch"));
+            emit log(QLatin1String("call: final key verification failed"));
             send(DiscardCall, TgApi::phoneDiscardCall(m_call->callId(), m_call->accessHash(), 0,
                                                       Tl::PhoneCallDiscardReasonHangup));
-            clearCurrentCall(tr("Call setup failed: the encryption key did not match."), true);
+            clearCurrentCall(m_call->isCreator() ? tr("Call failed. Key fingerprint mismatch.")
+                                                 : tr("Call failed. Could not verify caller key."), true);
             break;
         }
         // The handshake is done: every further signaling exchange is encrypted

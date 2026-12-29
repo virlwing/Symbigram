@@ -4,7 +4,7 @@
 // The arithmetic of a phone call's Diffie-Hellman handshake. Compare with SecretChat:
 // the call uses the same 2048-bit prime from messages.getDhConfig and the same
 // 2^1984..p-2^1984 bounds check, but the caller commits to g_a with SHA256(g_a)
-// before the callee picks g_b. Both public values are still 256 bytes.
+// before the callee picks g_b. We transmit both public values padded to 256 bytes.
 #include "phonecall.h"
 #include "bigint.h"
 #include "crypto.h"
@@ -136,7 +136,6 @@ bool PhoneCall::completeAsCaller(const QByteArray &gB, int g, const QByteArray &
 {
     Q_UNUSED(g);
     if (m_role != Caller || m_scalar.isEmpty() || p.size() != 256) return false;
-    if (gB.size() != 256) return false;
     try {
         if (!computeShared(gB, p)) return false;
     } catch (const TlException &e) {
@@ -163,7 +162,6 @@ bool PhoneCall::finishEstablished(const QByteArray &peerPublic, int g, const QBy
             m_state = Discarded;
             return false;
         }
-        if (peerPublic.size() != 256) { m_state = Discarded; return false; }
         try {
             if (!computeShared(peerPublic, p)) { m_state = Discarded; return false; }
         } catch (const TlException &e) {
@@ -198,10 +196,18 @@ bool PhoneCall::finishEstablished(const QByteArray &peerPublic, int g, const QBy
 
 bool PhoneCall::computeShared(const QByteArray &peerPublic, const QByteArray &p)
 {
+    // Some clients omit leading zeroes on unsigned big-endian integers.
+    // A signed integer encoder can also add one sign byte. Never truncate
+    // a significant byte. The numeric range check below remains mandatory.
+    if (p != m_p || m_scalar.isEmpty()) return false;
+    const int size = peerPublic.size();
+    if (size < 249 || size > 257) return false;
+    if (size == 257 && (peerPublic.at(0) != 0 || uchar(peerPublic.at(1)) < 128))
+        return false;
     const BigInt prime = BigInt::fromBytesBE(p);
     if (prime.isZero()) return false;
     const BigInt other = BigInt::fromBytesBE(peerPublic);
-    DhValidation::validatePublicValue(other, prime, "peer call DH value");
+    if (DhValidation::publicValueError(other, prime)) return false;
     m_key = BigInt::modPow(other, BigInt::fromBytesBE(m_scalar), prime).toBytesBE(256);
     return true;
 }

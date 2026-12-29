@@ -479,6 +479,21 @@ static int selfTest()
         check(!callee3.finishEstablished(gA3, g, p, caller3.keyFingerprint(), conns, 0),
               "g_a not matching the commitment is rejected");
 
+        PhoneCall compact;
+        compact.startAsCaller(2000, g, p);
+        const QByteArray shorter(255, char(0x45));
+        check(!compact.completeAsCaller(QByteArray(255, char(0)), g, p)
+              && !compact.completeAsCaller(QByteArray(257, char(1)), g, p)
+              && !compact.completeAsCaller(p, g, p), "reject invalid answer values");
+        check(compact.completeAsCaller(shorter, g, p) && compact.key().size() == 256,
+              "accept a compact unsigned answer");
+        check(!compact.finishEstablished(compact.gA(), g, p, compact.keyFingerprint() ^ qint64(1), conns, 0)
+              && compact.state() == PhoneCall::Discarded, "caller rejects a changed fingerprint");
+        PhoneCall padded;
+        padded.startAsCaller(2000, g, p);
+        check(padded.completeAsCaller(QByteArray(1, char(0)) + QByteArray(256, char(0x81)), g, p),
+              "accept a sign-padded answer");
+
         // The TL encodings the session sends. The protocol flags bits are hand-written
         // because the schema generator omits the optional `true` fields.
         TlReader protoReader(TgApi::phoneCallProtocol());

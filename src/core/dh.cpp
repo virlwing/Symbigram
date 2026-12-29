@@ -126,16 +126,22 @@ namespace
     }
 }
 
-void DhValidation::validatePublicValue(const BigInt &value, const BigInt &dhPrime, const char *name)
+const char *DhValidation::publicValueError(const BigInt &value, const BigInt &dhPrime)
 {
-    QString n = QLatin1String(name);
-    if (BigInt::compare(value, BigInt::one()) <= 0) throw TlException(n + QLatin1String(" is too small"));
+    if (BigInt::compare(value, BigInt::one()) <= 0) return " is too small";
     BigInt pMinus1 = BigInt::sub(dhPrime, BigInt::one());
-    if (BigInt::compare(value, pMinus1) >= 0) throw TlException(n + QLatin1String(" is too large"));
+    if (BigInt::compare(value, pMinus1) >= 0) return " is too large";
     BigInt lower = powerOfTwo(2048 - 64);
     BigInt upper = BigInt::sub(dhPrime, lower);
-    if (BigInt::compare(value, lower) < 0) throw TlException(n + QLatin1String(" is within 2^1984 of zero"));
-    if (BigInt::compare(value, upper) > 0) throw TlException(n + QLatin1String(" is within 2^1984 of the prime"));
+    if (BigInt::compare(value, lower) < 0) return " is within 2^1984 of zero";
+    if (BigInt::compare(value, upper) > 0) return " is within 2^1984 of the prime";
+    return 0;
+}
+
+void DhValidation::validatePublicValue(const BigInt &value, const BigInt &dhPrime, const char *name)
+{
+    const char *error = publicValueError(value, dhPrime);
+    if (error) throw TlException(QString::fromLatin1(name) + QLatin1String(error));
 }
 
 bool DhValidation::isProbablePrime(const BigInt &n)
