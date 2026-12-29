@@ -5,10 +5,12 @@
  *   DTLS 1.2 + DTLS-SRTP export (dtls_srtp).
  *
  * Signaling is carried in queues (a stand-in for phone.sendSignalingData);
- * ICE and DTLS datagrams use an in-memory packet transport.  The test certs
- * and fingerprints are the same checked-in test material as test_dtls.
+ * ICE and DTLS datagrams use an in-memory packet transport.  Each endpoint
+ * generates a fresh ECDSA P-256 identity at runtime; the SHA-256 fingerprint
+ * travels through the V2 signaling and is compared by DTLS.
  */
 #include "call_controller.h"
+#include "call_identity.h"
 #include "ice_agent.h"
 #include "dtls_srtp.h"
 #include "hal.h"
@@ -20,9 +22,7 @@
 #define QMAX 8
 #define PKTMAX 2048
 #define CERT_BUF_SIZE 4096
-
-#define CLIENT_FP_TEXT "27:07:55:e5:d1:c3:a6:92:db:16:80:0e:c8:cf:8f:d9:3c:d6:8f:37:b4:54:be:6c:8a:18:43:86:d8:84:0c:41"
-#define SERVER_FP_TEXT "95:ad:4c:35:6b:8e:e2:18:f9:61:8d:bb:13:5c:6a:ad:0e:40:6a:16:29:a7:8d:0b:e7:08:d1:bd:20:9e:56:a8"
+#define KEY_BUF_SIZE 2048
 
 static int checks_run;
 static int checks_failed;
@@ -44,17 +44,6 @@ typedef struct pktq {
     int count;
 } pktq;
 
-typedef struct certs {
-    char client_cert[CERT_BUF_SIZE];
-    char client_key[CERT_BUF_SIZE];
-    char server_cert[CERT_BUF_SIZE];
-    char server_key[CERT_BUF_SIZE];
-    hal_size client_cert_len;
-    hal_size client_key_len;
-    hal_size server_cert_len;
-    hal_size server_key_len;
-} certs;
-
 typedef struct endpoint {
     call_controller ctrl;
     ice_agent ice;
@@ -72,7 +61,6 @@ typedef struct endpoint {
 
 static endpoint ep_caller;
 static endpoint ep_callee;
-static certs test_certs;
 static union {
     long double align;
     hal_u8 bytes[512 * 1024];
@@ -174,38 +162,18 @@ static int pump_signaling(endpoint *a, endpoint *b)
     return HAL_ERR_IO;
 }
 
-static int load_pem(const char *dir, const char *name, char *buf, hal_size cap,
-                    hal_size *len)
+static void fingerprint_text(const hal_u8 fp[32], char out[96])
 {
-    char path[1024];
-    FILE *f;
-    size_t n;
+    static const char digits[] = "0123456789abcdef";
+    int i;
+    int pos = 0;
 
-    if (strlen(dir) + strlen(name) + 2u > sizeof(path)) return 0;
-    strcpy(path, dir);
-    strcat(path, "/");
-    strcat(path, name);
-    f = fopen(path, "rb");
-    if (f == NULL) return 0;
-    n = fread(buf, 1, cap - 1u, f);
-    fclose(f);
-    if (n == 0u || n + 1u >= cap) return 0;
-    buf[n] = '\0';
-    *len = (hal_size)n + 1u;
-    return 1;
-}
-
-static int load_certs(const char *dir)
-{
-    memset(&test_certs, 0, sizeof(test_certs));
-    return load_pem(dir, "client.crt", test_certs.client_cert, CERT_BUF_SIZE,
-                    &test_certs.client_cert_len)
-        && load_pem(dir, "client.key", test_certs.client_key, CERT_BUF_SIZE,
-                    &test_certs.client_key_len)
-        && load_pem(dir, "server.crt", test_certs.server_cert, CERT_BUF_SIZE,
-                    &test_certs.server_cert_len)
-        && load_pem(dir, "server.key", test_certs.server_key, CERT_BUF_SIZE,
-                    &test_certs.server_key_len);
+    for (i = 0; i < 32; i++) {
+        if (i != 0) out[pos++] = ':';
+        out[pos++] = digits[fp[i] >> 4];
+        out[pos++] = digits[fp[i] & 15];
+    }
+    out[pos] = '\0';
 }
 
 static int init_endpoint(endpoint *e, const hal_u8 key[CALL_KEY_SIZE],
@@ -304,9 +272,18 @@ static int make_peer_id(const hal_addr *addr, hal_u8 out[6])
     return HAL_OK;
 }
 
-int main(int argc, char **argv)
+int main(void)
 {
-    const char *cert_dir = (argc > 1) ? argv[1] : "tests/certs";
+    char caller_cert[CERT_BUF_SIZE];
+    char caller_key[KEY_BUF_SIZE];
+    char callee_cert[CERT_BUF_SIZE];
+    char callee_key[KEY_BUF_SIZE];
+    hal_size caller_cert_len = 0u;
+    hal_size caller_key_len = 0u;
+    hal_size callee_cert_len = 0u;
+    hal_size callee_key_len = 0u;
+    char caller_fp_text[96];
+    char callee_fp_text[96];
     hal_u8 key[CALL_KEY_SIZE];
     hal_u8 client_cert_fp[32];
     hal_u8 server_cert_fp[32];
@@ -329,15 +306,24 @@ int main(int argc, char **argv)
     for (i = 0; i < (int)CALL_KEY_SIZE; i++) key[i] = (hal_u8)((i * 29 + 3) & 0xff);
     hal_sim_reset();
     hal_sim_set_now_ms(1000u);
-    CHECK(load_certs(cert_dir), "load test certificates");
-    CHECK(call_signal_fingerprint_sha256(CLIENT_FP_TEXT, client_cert_fp) == HAL_OK
-          && call_signal_fingerprint_sha256(SERVER_FP_TEXT, server_cert_fp) == HAL_OK,
+    CHECK(call_identity_generate(caller_cert, sizeof(caller_cert), &caller_cert_len,
+                                 caller_key, sizeof(caller_key), &caller_key_len,
+                                 client_cert_fp) == HAL_OK,
+          "generate caller identity");
+    CHECK(call_identity_generate(callee_cert, sizeof(callee_cert), &callee_cert_len,
+                                 callee_key, sizeof(callee_key), &callee_key_len,
+                                 server_cert_fp) == HAL_OK,
+          "generate callee identity");
+    fingerprint_text(client_cert_fp, caller_fp_text);
+    fingerprint_text(server_cert_fp, callee_fp_text);
+    CHECK(call_signal_fingerprint_sha256(caller_fp_text, client_cert_fp) == HAL_OK
+          && call_signal_fingerprint_sha256(callee_fp_text, server_cert_fp) == HAL_OK,
           "parse certificate fingerprints");
     CHECK(init_endpoint(&ep_caller, key, 1, "callerUfrag", "callerPwd",
-                        CLIENT_FP_TEXT, 1111u, 1112u, 1, 40000u) == HAL_OK,
+                        caller_fp_text, 1111u, 1112u, 1, 40000u) == HAL_OK,
           "init caller endpoint");
     CHECK(init_endpoint(&ep_callee, key, 0, "calleeUfrag", "calleePwd",
-                        SERVER_FP_TEXT, 2222u, 2223u, 2, 40001u) == HAL_OK,
+                        callee_fp_text, 2222u, 2223u, 2, 40001u) == HAL_OK,
           "init callee endpoint");
     ep_caller.peer = &ep_callee;
     ep_callee.peer = &ep_caller;
@@ -388,7 +374,7 @@ int main(int argc, char **argv)
           "signaled fingerprints decode");
     CHECK(memcmp(signaled_server_fp, server_cert_fp, 32u) == 0
           && memcmp(signaled_client_fp, client_cert_fp, 32u) == 0,
-          "signaled fingerprints match certificates");
+          "signaled fingerprints match generated identities");
     CHECK(make_peer_id(&selected_caller, server_peer_id) == HAL_OK,
           "DTLS server peer transport id");
     CHECK(hal_arena_init(&arena, arena_storage.bytes, sizeof(arena_storage.bytes)) == HAL_OK,
@@ -400,19 +386,19 @@ int main(int argc, char **argv)
     memset(&client_cfg, 0, sizeof(client_cfg));
     memset(&server_cfg, 0, sizeof(server_cfg));
     client_cfg.role = VOIP_DTLS_ROLE_CLIENT;
-    client_cfg.cert_pem = test_certs.client_cert;
-    client_cfg.cert_pem_len = test_certs.client_cert_len;
-    client_cfg.key_pem = test_certs.client_key;
-    client_cfg.key_pem_len = test_certs.client_key_len;
+    client_cfg.cert_pem = caller_cert;
+    client_cfg.cert_pem_len = caller_cert_len + 1u;   /* PEM length includes NUL */
+    client_cfg.key_pem = caller_key;
+    client_cfg.key_pem_len = caller_key_len + 1u;
     client_cfg.expected_peer_fingerprint = signaled_server_fp;
     client_cfg.expected_peer_fingerprint_len = sizeof(signaled_server_fp);
     client_cfg.io = io;
     client_cfg.io.ctx = &ep_caller;
     server_cfg.role = VOIP_DTLS_ROLE_SERVER;
-    server_cfg.cert_pem = test_certs.server_cert;
-    server_cfg.cert_pem_len = test_certs.server_cert_len;
-    server_cfg.key_pem = test_certs.server_key;
-    server_cfg.key_pem_len = test_certs.server_key_len;
+    server_cfg.cert_pem = callee_cert;
+    server_cfg.cert_pem_len = callee_cert_len + 1u;
+    server_cfg.key_pem = callee_key;
+    server_cfg.key_pem_len = callee_key_len + 1u;
     server_cfg.expected_peer_fingerprint = signaled_client_fp;
     server_cfg.expected_peer_fingerprint_len = sizeof(signaled_client_fp);
     server_cfg.peer_transport_id = server_peer_id;

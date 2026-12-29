@@ -90,16 +90,17 @@ The call protocol is audio-only: the video flag is zero in `requestCall` and
   app-side AES source was renamed `src/core/aesctr.cpp` so it no longer collides with
   mbedtls `aes.c` as `aes.o`. All 80 active mbedtls sources also passed a cpp.exe
   preflight under the project include paths before the link.
-- The vendored C89 engine's host suite passes 12/12 tests / 404 checks, including
+- The vendored C89 engine's host suite passes 13/13 tests / 422 checks, including
   52 checks for tgcalls V2 InitialSetup, Candidates, MediaState and
-  NegotiateChannels JSON, 46 for the stateful control channel (gotd-exact
+  NegotiateChannels JSON, 17 for runtime-generated ECDSA P-256 call identities, 46 for the stateful control channel (gotd-exact
   sequences/acks, chaining, replay and forged packets), 51 for the two-role
   call-setup controller (setup/candidates/negotiation, remote-offer-first path,
   SSRC capture and ACK draining), 32 for Pion-exact ICE STUN Binding messages,
   HMAC/fingerprint verification and IPv4 candidate parsing, and 23 for two
   host-candidate ICE agents completing checks/nomination over an in-memory link,
-  and 30 for the full V2-signaling -> ICE -> DTLS-SRTP call stack with
-  fingerprints learned through the signaling and matching SRTP key export.
+  and 31 for the full V2-signaling -> ICE -> DTLS-SRTP call stack with
+  runtime-generated identities, fingerprints learned through the signaling and
+  matching SRTP key export.
 - The self-signed `Symbigram_1.0.162.sis` installs on the EKA2L1 Nokia X6-00
   (RM-559, S60v5) and launches. The startup screen paints with the custom
   softkey bar and no native S60 panes.
@@ -117,10 +118,11 @@ The call protocol is audio-only: the video flag is zero in `requestCall` and
 
 1. **Media transport bridge.** The engine and HAL are linked, but there is no C++
    `CallMedia` session driving them. The controller/ICE/DTLS-SRTP/Opus path is proven
-   only by the host tests and the in-memory two-endpoint call test; an RTP/RTCP call
-   loop and per-call certificate identity are still to be written. TURN and Telegram
-   ReflectorPort are not implemented, and IPv4 host candidates are the only ICE
-   candidates the engine can gather.
+   only by the host tests and the in-memory two-endpoint call test. Per-call ECDSA
+   identities now exist in `engine/call_identity.c` and are host-tested, but no
+   `CallMedia` session wires them into the app; the RTP/RTCP loop is still to be
+   written. TURN and Telegram ReflectorPort are not implemented, and IPv4 host
+   candidates are the only ICE candidates the engine can gather.
 2. **Call audio I/O.** The Symbian HAL has preallocated 20 ms microphone/speaker
    rings, but no media loop has exercised them. There is no microphone/earpiece route,
    mute, AEC, proximity handling, or interruption/background behavior. The S60 call
@@ -134,10 +136,10 @@ The call protocol is audio-only: the video flag is zero in `requestCall` and
 
 ## Next sensible steps
 
-- Add the `CallMedia` bridge that owns a per-call certificate, local candidates,
-  the controller, ICE, DTLS/SRTP, RTP/RTCP and the 20 ms Opus loop, and connect it
-  to `TelegramSession` and the already-linked HAL. Then add TURN/ReflectorPort
-  connectivity.
+- Add the `CallMedia` bridge that uses the per-call identity generator, local
+  candidates, the controller, ICE, DTLS/SRTP, RTP/RTCP and the 20 ms Opus loop, and
+  connect it to `TelegramSession` and the already-linked HAL. Then add
+  TURN/ReflectorPort connectivity.
 - Exercise the S60 frontend on a real X6 or an emulator with working S60v5
   virtual-keyboard support, then measure memory against the 128 MB device.
 - Render attachments and rich message text in the S60 delegates.

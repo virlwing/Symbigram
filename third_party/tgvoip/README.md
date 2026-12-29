@@ -48,7 +48,7 @@ libraries; their headers are isolated behind `engine/mbedtls_compat.h` and
 `engine/opus_compat.h`.
 
 A clean configure through FetchContent (no local source overrides) was built
-and all twelve tests passed on macOS before this status was written.
+and all thirteen tests passed on macOS before this status was written.
 
 ## What is implemented
 
@@ -58,11 +58,12 @@ and all twelve tests passed on macOS before this status was written.
 | Fake HAL | `hal_sim/hal_sim.c`, `.h` | In-memory UDP network, deterministic clock/RNG, 20 ms PCM rings, arena; TCP/TLS stubs return `HAL_ERR_UNSUPPORTED` |
 | tgcalls-V2 call crypto | `engine/call_crypto.c`, `.h` | DH, key fingerprint, AES-256-CTR signaling packets, message/ack body builders |
 | tgcalls-V2 JSON control messages | `engine/call_signaling.c`, `.h` | Byte-exact InitialSetup/Candidates/MediaState/NegotiateChannels against gotd, plus parser and edge cases; 52 checks |
-| stateful control channel | `engine/call_control.c`, `.h` | gotd-exact sequences/acks, chaining, replay window, message callbacks; 43 checks |
+| stateful control channel | `engine/call_control.c`, `.h` | gotd-exact sequences/acks, chaining, replay window, message callbacks; 46 checks |
 | call-setup controller | `engine/call_controller.c`, `.h` | V2 InitialSetup/Candidates/NegotiateChannels state machine for both roles, ACK draining; 51 checks |
 | ICE candidates / STUN Binding | `engine/ice_stun.c`, `.h` | Pion-exact Binding request/response, HMAC-SHA1 integrity, CRC32 fingerprint, XOR-MAPPED-ADDRESS, IPv4 candidate parser; 32 checks |
 | host-candidate ICE agent | `engine/ice_agent.c`, `.h` | controlling checks, lite controlled responses, USE-CANDIDATE selection, retransmission, auth rejection; 23 checks |
-| V2-to-DTLS call stack | `tests/test_call_stack.c` | signaling -> ICE nomination -> DTLS-SRTP; fingerprints from V2 JSON, keying agreement; 30 checks |
+| per-call certificate identity | `engine/call_identity.c`, `.h` | runtime ECDSA P-256 key and self-signed X.509 certificate, SHA-256 fingerprint; 17 checks |
+| V2-to-DTLS call stack | `tests/test_call_stack.c` | signaling -> ICE nomination -> DTLS-SRTP; runtime-generated identities, fingerprints from V2 JSON, keying agreement; 31 checks |
 | DTLS-SRTP handshake | `engine/dtls_srtp.c`, `.h` | mbedtls DTLS 1.2, mutual ECDSA P-256 certificates, SHA-256 fingerprint check, `use_srtp` Aes128CmHmacSha1_80, key export |
 | SRTP | `engine/srtp.c`, `.h` | RTP protection, auth, ROC/wrap, 64-packet replay window |
 | Opus | `engine/opus_codec.c`, `.h` | Mono 8/16 kHz, 20 ms, complexity 0, in-band FEC, no DTX, PLC |
@@ -79,6 +80,7 @@ Commands run from this directory:
 ./build/test_control tests/vectors/golden.txt
 ./build/test_controller
 ./build/test_stun
+./build/test_identity
 ./build/test_ice_agent
 ./build/test_call_stack tests/certs
 ./build/test_dtls tests/certs
@@ -96,8 +98,9 @@ PASS: 52 signaling checks against gotd fixtures and edge cases
 PASS: 46 stateful control-channel checks
 PASS: 51 call-controller checks
 PASS: 32 ICE candidate/STUN checks
+PASS: 17 call-identity checks
 PASS: 23 ICE-agent checks
-PASS: 30 call-stack integration checks
+PASS: 31 call-stack integration checks
 PASS: 42 DTLS-SRTP loopback checks
 PASS: 22 SRTP checks against tests/vectors/srtp_golden.txt
   8000 Hz: 100 frames, average 29.5 encoded bytes, decoded mean |x| 3687
@@ -108,7 +111,7 @@ PASS: 41 jitter-buffer checks
 PASS: 23 end-to-end media checks
 ```
 
-That is 404 harness assertions, all passing. CTest reports 12/12 tests passed.
+That is 422 harness assertions, all passing. CTest reports 13/13 tests passed.
 The counts are assertion counts, not code-coverage numbers.
 
 What the tests actually establish:

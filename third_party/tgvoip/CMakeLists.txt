@@ -70,6 +70,7 @@ endfunction()
 
 add_library(tgvoip_engine STATIC
     engine/call_crypto.c
+    engine/call_identity.c
     engine/call_signaling.c
     engine/call_control.c
     engine/call_controller.c
@@ -134,6 +135,13 @@ add_executable(test_ice_agent
 target_link_libraries(test_ice_agent PRIVATE tgvoip_engine tgvoip_hal_sim)
 tgvoip_strict_c89(test_ice_agent)
 add_test(NAME test_ice_agent COMMAND test_ice_agent)
+
+add_executable(test_identity
+    tests/test_identity.c
+)
+target_link_libraries(test_identity PRIVATE tgvoip_engine tgvoip_hal_sim)
+tgvoip_strict_c89(test_identity)
+add_test(NAME test_identity COMMAND test_identity)
 
 add_executable(test_stun
     tests/test_stun.c

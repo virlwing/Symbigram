@@ -8,6 +8,7 @@ INCLUDEPATH += $$TGVOIP_DIR $$TGVOIP_DIR/engine \
     $$TGVOIP_MBEDTLS/include $$TGVOIP_MBEDTLS/library
 SOURCES += \
     $$TGVOIP_DIR/engine/call_crypto.c \
+    $$TGVOIP_DIR/engine/call_identity.c \
     $$TGVOIP_DIR/engine/call_signaling.c \
     $$TGVOIP_DIR/engine/call_control.c \
     $$TGVOIP_DIR/engine/call_controller.c \
