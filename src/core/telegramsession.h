@@ -216,6 +216,10 @@ public:
 #endif
     /// True while the S60 call_media session has a live media loop.
     bool callMediaActive() const;
+    /// Mute/unmute captured PCM for the active S60 media bridge (silence stays
+    /// in the RTP stream). No-op for signaling-only calls.
+    void setCallMuted(bool muted);
+    bool callMuted() const;
 
     // -- files --
     /// Fetches an attachment (a photo size, or a document with an empty sizeType) into

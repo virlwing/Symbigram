@@ -285,13 +285,13 @@ public slots:
     Q_INVOKABLE int recordingMs() const;
     /// Starts an end-to-end secret chat with the person of an existing 1:1 chat.
     void startSecretChat(const QString &peerKey);
-    /// 1:1 voice calls. The audio transport is not wired in yet; these drive the
-    /// MTProto handshake and the call screen.
+    /// 1:1 voice calls: MTProto handshake, call screen and (on S60) the media loop.
     bool callActive() const;
     bool callIncoming() const;
     bool callEstablished() const;
     /// True while the S60 call_media session has a live encrypted audio loop.
     bool callMediaActive() const;
+    bool callMuted() const;
     QString callState() const;
     QString callPeerName() const;
     QString callPeerKey() const;
@@ -300,6 +300,7 @@ public slots:
     Q_INVOKABLE void acceptVoiceCall();
     Q_INVOKABLE void declineVoiceCall();
     Q_INVOKABLE void endVoiceCall();
+    Q_INVOKABLE void setCallMuted(bool muted);
     /// Opens a native folder picker so the user can choose any download folder.
     void chooseDownloadFolder();
     /// Store the proxy settings, apply them, and reconnect so they take effect. `kind` is

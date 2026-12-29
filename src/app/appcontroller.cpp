@@ -1605,6 +1605,17 @@ bool AppController::callMediaActive() const
     return m_session->callMediaActive();
 }
 
+bool AppController::callMuted() const
+{
+    return m_session->callMuted();
+}
+
+void AppController::setCallMuted(bool muted)
+{
+    m_session->setCallMuted(muted);
+    emit callChanged();
+}
+
 QString AppController::callState() const
 {
     const PhoneCall *c = m_session->call();

@@ -158,6 +158,7 @@ private slots:
     void onAcceptSecret();
     void onDiscardSecret();
     void onEndCallMenu();
+    void onMuteToggled(bool muted);
 
 private:
     enum Page { LoginPage, TabsPage, ChatPage };

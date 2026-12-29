@@ -8,7 +8,7 @@
 
 CallMediaBridge::CallMediaBridge(CallMediaSignalingSink *sink, QObject *parent)
     : QObject(parent), m_sink(sink), m_media(0), m_udp(0), m_audio(0),
-      m_timer(0), m_active(false), m_failed(false), m_error(HAL_OK)
+      m_timer(0), m_active(false), m_muted(false), m_failed(false), m_error(HAL_OK)
 {
 }
 
@@ -204,6 +204,12 @@ int CallMediaBridge::micRead(void *ctx, hal_s16 *frame)
 {
     CallMediaBridge *self = static_cast<CallMediaBridge *>(ctx);
     if (self == 0 || self->m_audio == 0) return HAL_ERR_AGAIN;
+    if (self->m_muted) {
+        /* Keep RTP flowing with silence so the peer's jitter buffer does not
+         * see an artificial gap. */
+        memset(frame, 0, CALL_MEDIA_FRAME_SAMPLES * sizeof(hal_s16));
+        return HAL_OK;
+    }
     return hal_audio_mic_read(self->m_audio, frame);
 }
 

@@ -39,6 +39,8 @@ public:
 
     bool isActive() const { return m_active; }
     bool mediaActive() const;
+    void setMuted(bool muted) { m_muted = muted; }
+    bool isMuted() const { return m_muted; }
     QString statusText() const;
 
     /// Feed one sealed V2 packet. Returns false only for a hard local failure;
@@ -63,6 +65,7 @@ private:
     hal_audio *m_audio;
     QTimer *m_timer;
     bool m_active;
+    bool m_muted;
     bool m_failed;
     int m_error;
 };

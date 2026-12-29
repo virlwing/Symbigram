@@ -126,10 +126,12 @@ The call protocol is audio-only: the video flag is zero in `requestCall` and
    real X6/account was available. Telegram-provided IPv4 STUN servers are used for
    server-reflexive candidates when present; TURN and Telegram ReflectorPort are not
    implemented.
-2. **Call audio I/O.** The HAL rings are now driven by the bridge in that live path,
-   but no live call has exercised them. There is no microphone/earpiece route
-   selection, mute, AEC, proximity handling, or interruption/background behavior.
-   The S60 call screen shows audio as connected only when the media loop is active.
+2. **Call audio I/O.** The HAL rings are driven by the bridge in that path, and the
+   S60 Options menu now exposes **Mute** when media is active (captured PCM becomes
+   silence in the continuing RTP stream, with a muted status line). No live call has
+   exercised it. Microphone/earpiece route selection, AEC, proximity handling and
+   interruption/background behavior are still absent. The call screen shows audio as
+   connected only when the media loop is active.
 3. **S60 UI feature coverage.** Message bodies are plain text with media
    labels; attachments, rich text/links, emoji artwork and media playback are
    not rendered. QR login is not exposed on S60; the app uses phone login.

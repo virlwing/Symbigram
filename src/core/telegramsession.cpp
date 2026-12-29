@@ -3041,6 +3041,24 @@ bool TelegramSession::callMediaActive() const
 #endif
 }
 
+void TelegramSession::setCallMuted(bool muted)
+{
+#ifdef SGM_S60V5
+    if (m_callMedia != 0) m_callMedia->setMuted(muted);
+#else
+    Q_UNUSED(muted);
+#endif
+}
+
+bool TelegramSession::callMuted() const
+{
+#ifdef SGM_S60V5
+    return m_callMedia != 0 && m_callMedia->isMuted();
+#else
+    return false;
+#endif
+}
+
 void TelegramSession::discardCurrentCall(bool busy)
 {
     if (!m_call) return;

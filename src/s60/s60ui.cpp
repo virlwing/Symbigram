@@ -1362,6 +1362,11 @@ void S60Ui::onEndCallMenu()
     m_app->endVoiceCall();
 }
 
+void S60Ui::onMuteToggled(bool muted)
+{
+    m_app->setCallMuted(muted);
+}
+
 void S60Ui::showOptionsMenu()
 {
     QMenu menu(this);
@@ -1419,6 +1424,12 @@ void S60Ui::showOptionsMenu()
         connect(settings, SIGNAL(triggered()), this, SLOT(onOpenSettings()));
     } else if (m_page == TabsPage && m_tab == CallsTab) {
         if (m_app->callActive()) {
+            if (m_app->callMediaActive()) {
+                QAction *mute = menu.addAction(tr("Mute"));
+                mute->setCheckable(true);
+                mute->setChecked(m_app->callMuted());
+                connect(mute, SIGNAL(toggled(bool)), this, SLOT(onMuteToggled(bool)));
+            }
             QAction *end = menu.addAction(tr("End call"));
             connect(end, SIGNAL(triggered()), this, SLOT(onEndCallMenu()));
             menu.addSeparator();
@@ -1613,7 +1624,7 @@ void S60Ui::paintCalls(QPainter &p)
 
     const int noteY = height() - m_softH - 56 - 28;
     const QString note = m_app->callMediaActive()
-        ? tr("Encrypted voice - 16 kHz Opus")
+        ? (m_app->callMuted() ? tr("Encrypted voice - muted") : tr("Encrypted voice - 16 kHz Opus"))
         : tr("Call signaling only - audio is not connected yet.");
     drawElided(p, QRect(16, noteY, w - 32, 20), note, uiFont(11),
                m_theme.subtle, Qt::AlignHCenter | Qt::AlignVCenter);
