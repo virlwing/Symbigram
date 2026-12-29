@@ -8,11 +8,11 @@
 
 // Each direction needs its own active request and persistent descriptor.
 // No Open C select(), helper thread or blocking wait on the UI thread.
-class S60Tcp : public CActive
+template<class Client> class S60Stream : public CActive
 {
     class Writer : public CActive {
     public:
-        explicit Writer(S60Tcp &owner) : CActive(EPriorityStandard), tcp(owner), view(0,0) {
+        explicit Writer(S60Stream &owner) : CActive(EPriorityStandard), tcp(owner), view(0,0) {
             CActiveScheduler::Add(this);
         }
         void enqueue(const QByteArray &bytes) {
@@ -39,17 +39,17 @@ class S60Tcp : public CActive
             else pump();
         }
         void DoCancel() { tcp.socket.CancelWrite(); }
-        S60Tcp &tcp;
+        S60Stream &tcp;
         QByteArray sending, pending;
         TPtrC8 view;
     };
 
 public:
-    explicit S60Tcp(MtprotoTransport &t)
+    explicit S60Stream(Client &t)
         : CActive(EPriorityStandard), transport(t), writer(*this), connected(false), resolving(false) {
         CActiveScheduler::Add(this);
     }
-    ~S60Tcp() { abort(); }
+    ~S60Stream() { abort(); }
     void open(const QString &host, quint16 port) {
         TInt rc = server.Connect();
         if (!rc) rc = socket.Open(server, KAfInet, KSockStream, KProtocolInetTcp);
@@ -79,6 +79,7 @@ public:
         connected = false;
         received.clear();
     }
+    quint32 peerIPv4() const { return address.Address(); }
     bool isConnected() const { return connected; }
     void write(const QByteArray &bytes) { writer.enqueue(bytes); }
     QByteArray readAll() {
@@ -119,7 +120,7 @@ private:
         socket.RecvOneOrMore(buffer, 0, iStatus, length);
         SetActive();
     }
-    MtprotoTransport &transport;
+    Client &transport;
     RSocketServ server;
     RSocket socket;
     Writer writer;

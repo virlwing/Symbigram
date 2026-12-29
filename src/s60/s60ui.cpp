@@ -4,6 +4,7 @@
 
 #include "appcontroller.h"
 #include "../core/mtprotoclient.h"
+#include "../core/callproxy.h"
 #include "chatsmodel.h"
 #include "messagesmodel.h"
 
@@ -46,7 +47,7 @@ namespace {
 const int ChatRowHeight = 64;
 const int SettingsRowHeight = 62;
 const int MeterHeight = 20;
-const int SettingsCount = 6;
+const int SettingsCount = 7;
 
 QString T(const char *text)
 {
@@ -601,6 +602,7 @@ S60Ui::S60Ui(AppController *app, QWidget *parent)
     : QWidget(parent), m_app(app), m_theme(s60Theme(false)), m_dark(false),
       m_chatDelegate(0), m_messageDelegate(0), m_chatList(0), m_messageList(0),
       m_phone(0), m_code(0), m_password(0), m_composer(0), m_loginButton(0), m_proxyPanel(0), m_probe(0),
+      m_voiceProbe(0), m_voiceForm(false), m_voiceProxyEnabled(CallProxySettings::load().enabled),
       m_joinButton(0), m_callAnswer(0), m_callDecline(0), m_toast(0),
       m_noticeTimer(0), m_callTimer(0), m_heapTimer(new QTimer(this)),
       m_heapKiB(-1), m_peakKiB(0), m_meterHeight(0), m_page(LoginPage), m_tab(ChatsTab),
@@ -1069,6 +1071,8 @@ void S60Ui::mousePressEvent(QMouseEvent *event)
             } else if (row == 2) {
                 openProxy();
             } else if (row == 3) {
+                showProxyForm(true);
+            } else if (row == 6) {
                 confirmLogOut();
             } else if (row == 4) {
                 showAbout();
@@ -1371,7 +1375,14 @@ void S60Ui::onRefreshChats()
 
 void S60Ui::openProxy()
 {
+    showProxyForm(false);
+}
+
+void S60Ui::showProxyForm(bool voice)
+{
     if (m_proxyPanel || m_app->codeBusy() || m_app->checkingPassword()) return;
+    m_voiceForm = voice;
+    const CallProxySettings call = voice ? CallProxySettings::load() : CallProxySettings();
     m_proxyTarget = 0;
     m_proxyPanel = new QWidget(this);
     m_proxyPanel->setGeometry(rect());
@@ -1383,7 +1394,7 @@ void S60Ui::openProxy()
     QVBoxLayout *layout = new QVBoxLayout(m_proxyPanel);
     layout->setContentsMargins(16, 14, 16, 12);
     layout->setSpacing(4);
-    QLabel *title = new QLabel(tr("Telegram proxy"), m_proxyPanel);
+    QLabel *title = new QLabel(voice ? tr("Call proxy") : tr("Telegram proxy"), m_proxyPanel);
     title->setFont(uiFont(22, true));
     layout->addWidget(title);
     QHBoxLayout *types = new QHBoxLayout;
@@ -1391,6 +1402,7 @@ void S60Ui::openProxy()
     const QStringList names = QStringList() << tr("Direct") << tr("SOCKS5") << tr("MTProto");
     for (int i = 0; i < 3; ++i) {
         QPushButton *b = m_modes[i] = new QPushButton(names.at(i), m_proxyPanel);
+        if (voice && i == 2) b->hide();
         b->setCheckable(true);
         b->setAutoExclusive(true);
         b->setFocusPolicy(Qt::NoFocus);
@@ -1404,15 +1416,17 @@ void S60Ui::openProxy()
     }
     const QStringList labels = QStringList() << tr("Server") << tr("Port") << tr("Username (optional)")
         << tr("Password (optional)") << tr("MTProto secret");
-    const QStringList values = QStringList() << m_app->proxyHost() << m_app->proxyPort()
-        << m_app->proxyUser() << m_app->proxyPass() << m_app->proxySecret();
+    QStringList values;
+    if (voice) values << call.host << call.port << call.user << call.password << QString();
+    else values << m_app->proxyHost() << m_app->proxyPort()
+                << m_app->proxyUser() << m_app->proxyPass() << m_app->proxySecret();
     for (int i = 0; i < 5; ++i) {
         QLabel *label = m_proxyLabels[i] = new QLabel(labels.at(i), m_proxyPanel);
         label->setFont(uiFont(13, true));
         layout->addWidget(label);
         QLineEdit *edit = m_proxyFields[i] = new QLineEdit(m_proxyPanel);
         edit->installEventFilter(this);
-        edit->setFixedHeight(40);
+        edit->setFixedHeight(voice ? 36 : 40);
         edit->setFocusPolicy(Qt::ClickFocus);
         edit->setFont(uiFont(15));
         edit->setStyleSheet(inputStyle(m_theme));
@@ -1474,7 +1488,9 @@ void S60Ui::openProxy()
     actions->addWidget(save);
     connect(cancel, SIGNAL(clicked()), this, SLOT(closeProxy()));
     connect(save, SIGNAL(clicked()), this, SLOT(saveProxy()));
-    m_modes[m_app->proxyEnabled() ? (m_app->proxyKind() == 1 ? 2 : 1) : 0]->setChecked(true);
+    const int mode = voice ? (call.enabled ? 1 : 0)
+                           : (m_app->proxyEnabled() ? (m_app->proxyKind() == 1 ? 2 : 1) : 0);
+    m_modes[mode]->setChecked(true);
     updateProxyFields();
     m_proxyPanel->show();
     m_proxyPanel->raise();
@@ -1534,7 +1550,7 @@ void S60Ui::updateProxyFields()
 {
     const bool direct = m_modes[0]->isChecked();
     resetProxyTest();
-    m_testButton->setVisible(m_modes[2]->isChecked());
+    m_testButton->setVisible(m_voiceForm ? !direct : m_modes[2]->isChecked());
     m_proxyKeyboard->setVisible(!direct);
     m_proxyTarget = 0;
     const bool mt = m_modes[2]->isChecked();
@@ -1544,6 +1560,11 @@ void S60Ui::updateProxyFields()
         m_proxyFields[i]->setVisible(show);
     }
     m_proxyHint->setStyleSheet(QString::fromLatin1("color:%1").arg(m_theme.secondary.name()));
+    if (m_voiceForm) {
+        m_proxyHint->setText(direct ? tr("Voice uses your network. Chat proxy settings stay unchanged.")
+            : tr("Use trusted SOCKS5 UDP. Password saved in plain text. No direct fallback."));
+        return;
+    }
     m_proxyHint->setText(direct ? tr("Connect directly to Telegram without a proxy.")
         : tr("Use a trusted proxy. Saved locally. Call audio connects separately."));
 }
@@ -1551,6 +1572,10 @@ void S60Ui::updateProxyFields()
 void S60Ui::resetProxyTest()
 {
     if (!m_proxyPanel) return;
+    if (m_voiceProbe) {
+        m_voiceProbe->deleteLater();
+        m_voiceProbe = 0;
+    }
     if (m_probe) {
         m_probe->disconnect(this);
         m_probe->close();
@@ -1561,8 +1586,50 @@ void S60Ui::resetProxyTest()
     m_proxyHint->clear();
 }
 
+bool S60Ui::readVoiceProxy(CallProxySettings &c)
+{
+    c.enabled = m_modes[1]->isChecked();
+    c.host = m_proxyFields[0]->text().trimmed();
+    c.port = m_proxyFields[1]->text().trimmed();
+    c.user = m_proxyFields[2]->text();
+    c.password = m_proxyFields[3]->text();
+    if (!c.enabled) return true;
+    QString error = m_app->proxyValidationError(c.host, c.port, c.user, c.password, false, QString());
+    if (error.isEmpty() && !c.user.isEmpty() && c.password.isEmpty())
+        error = tr("Enter both username and password, or leave both blank.");
+    if (error.isEmpty()) return true;
+    resetProxyTest();
+    m_proxyHint->setText(error);
+    return false;
+}
+
+void S60Ui::pollCallProxy()
+{
+    if (!m_voiceProbe || !sender() || sender()->parent() != m_voiceProbe) return;
+    m_voiceProbe->poll();
+    const QString error = m_voiceProbe->error();
+    if (!error.isEmpty()) proxyTestFailed(error);
+    else if (m_voiceProbe->ready()) {
+        resetProxyTest();
+        m_proxyHint->setText(tr("UDP association accepted. Save to use for calls."));
+    }
+}
+
 void S60Ui::testMtProxy()
 {
+    if (m_voiceForm && m_proxyPanel && !m_voiceProbe) {
+        CallProxySettings c;
+        if (!readVoiceProxy(c) || !c.enabled) return;
+        m_testButton->setEnabled(false);
+        m_proxyHint->setStyleSheet(QString::fromLatin1("color:%1").arg(m_theme.secondary.name()));
+        m_proxyHint->setText(tr("Checking SOCKS5 UDP support..."));
+        m_voiceProbe = new CallProxy(m_proxyPanel);
+        QTimer *timer = new QTimer(m_voiceProbe);
+        connect(timer, SIGNAL(timeout()), this, SLOT(pollCallProxy()));
+        timer->start(100);
+        m_voiceProbe->open(c);
+        return;
+    }
     if (!m_proxyPanel || m_probe || !m_modes[2]->isChecked()) return;
     const QString host = m_proxyFields[0]->text().trimmed();
     const QString port = m_proxyFields[1]->text().trimmed();
@@ -1608,6 +1675,14 @@ void S60Ui::proxyTestFailed(const QString &reason)
 
 void S60Ui::saveProxy()
 {
+    if (m_voiceForm) {
+        CallProxySettings c;
+        if (!readVoiceProxy(c)) return;
+        if (!c.save()) { m_proxyHint->setText(tr("Could not save call proxy.")); return; }
+        m_voiceProxyEnabled = c.enabled;
+        closeProxy();
+        return;
+    }
     if (m_modes[0]->isChecked()) {
         if (m_app->proxyEnabled()) m_app->setProxyEnabled(false);
     } else {
@@ -1993,6 +2068,11 @@ void S60Ui::paintSettings(QPainter &p)
             action = true;
             break;
         case 3:
+            title = tr("Call proxy");
+            subtitle = m_voiceProxyEnabled ? tr("SOCKS5 UDP / voice only") : tr("Off / voice uses your network");
+            action = true;
+            break;
+        case 6:
             title = tr("Log out");
             subtitle = tr("Sign out of this Telegram account");
             action = true;
@@ -2016,7 +2096,7 @@ void S60Ui::paintSettings(QPainter &p)
 
         const int textW = w - 24 - (action ? 30 : 0);
         drawElided(p, QRect(12, row.top() + 9, textW, 22), title, uiFont(15, true),
-                   i == 3 ? m_theme.failed : m_theme.text);
+                   i == 6 ? m_theme.failed : m_theme.text);
         drawElided(p, QRect(12, row.top() + 32, textW, 20), subtitle, uiFont(13),
                    m_theme.secondary);
         if (action) drawChevron(p, w - 20, row.center().y(), m_theme.subtle);

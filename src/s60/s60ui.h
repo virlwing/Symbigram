@@ -16,6 +16,8 @@
 #include <QWidget>
 
 class MtprotoClient;
+class CallProxy;
+struct CallProxySettings;
 class AppController;
 class QKeyEvent;
 class QLabel;
@@ -156,6 +158,7 @@ private slots:
     void closeProxy();
     void saveProxy();
     void testMtProxy();
+    void pollCallProxy();
     void proxyTestReady();
     void proxyTestFailed(const QString &reason);
     void proxyTestTimeout();
@@ -223,6 +226,11 @@ private:
     QPushButton *m_loginButton;
     QWidget *m_proxyPanel;
     MtprotoClient *m_probe;
+    CallProxy *m_voiceProbe;
+    bool m_voiceForm;
+    bool m_voiceProxyEnabled;
+    void showProxyForm(bool voice);
+    bool readVoiceProxy(CallProxySettings &config);
     QPushButton *m_testButton;
     int m_proxyTarget;
     bool eventFilter(QObject *object, QEvent *event);

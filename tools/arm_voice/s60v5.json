@@ -63,6 +63,7 @@
     "src/core/telegramsession.cpp",
     "src/core/callsignaling_s60.cpp",
     "src/core/callmediabridge.cpp",
+    "src/core/callproxy.cpp",
     "src/s60/main_s60.cpp",
     "src/s60/s60ui.cpp",
     "src/symbian/halsymbian.cpp",

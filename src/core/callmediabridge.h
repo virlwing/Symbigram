@@ -13,6 +13,7 @@
 #include <QString>
 
 #include "call_media.h"
+#include "callproxy.h"
 
 class QTimer;
 
@@ -28,6 +29,7 @@ struct CallMediaServers
     CallMediaServers() : p2p(false), hasStun(false), hasTurn(false) {}
     bool p2p, hasStun, hasTurn;
     hal_addr stun, turn;
+    CallProxySettings proxy;
     QList<CallReflector> reflectors;
     QByteArray username, password;
 };
@@ -49,7 +51,7 @@ public:
     ~CallMediaBridge();
 
     /// Opens UDP/audio, generates the per-call identity and starts a caller's
-    /// InitialSetup. False means the caller should fall back to CallSignaling.
+    /// InitialSetup. Proxied calls must end if setup fails.
     bool start(const QByteArray &key, bool isCaller, const CallMediaServers &servers);
     void stop();
 
@@ -80,6 +82,7 @@ private:
     CallMediaSignalingSink *m_sink;
     call_media *m_media;
     hal_udp *m_udp;
+    CallProxy *m_proxy;
     hal_audio *m_audio;
     QTimer *m_timer;
     bool m_active;

@@ -3301,9 +3301,16 @@ void TelegramSession::handlePhoneCall(const TlObject &o)
         delete m_callMedia;
         m_callMedia = new CallMediaBridge(this, this);
         CallMediaServers servers;
-        servers.p2p = o.flag("flags", 5);
+        servers.proxy = CallProxySettings::load();
+        servers.p2p = !servers.proxy.enabled && o.flag("flags", 5);
         chooseMediaServers(conns, servers);
         if (!m_callMedia->start(m_call->key(), m_call->role() == PhoneCall::Caller, servers)) {
+            if (servers.proxy.enabled) {
+                send(DiscardCall, TgApi::phoneDiscardCall(m_call->callId(), m_call->accessHash(), 0,
+                                                         Tl::PhoneCallDiscardReasonDisconnect));
+                clearCurrentCall(tr("Proxied voice unavailable. Check UDP and relay support."), true);
+                break;
+            }
             emit log(QLatin1String("call: media bridge unavailable, using signaling only"));
             delete m_callMedia;
             m_callMedia = 0;

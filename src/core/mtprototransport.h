@@ -23,7 +23,9 @@
 #include <QObject>
 #include <QString>
 
-class S60Tcp;
+template<class Client> class S60Stream;
+class MtprotoTransport;
+typedef S60Stream<MtprotoTransport> S60Tcp;
 class QTcpSocket;
 class QTimer;
 
@@ -95,7 +97,7 @@ private:
     void sendSocksAuth();
     void sendSocksConnect();
     void processSocks();
-    friend class S60Tcp;
+    friend class S60Stream<MtprotoTransport>;
     S60Tcp *m_native;
     void socketWrite(const QByteArray &bytes);
     QByteArray socketRead();

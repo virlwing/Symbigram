@@ -37,6 +37,7 @@ HEADERS += \
     src/app/voiceplayer.h \
     src/app/voicerecorder.h \
     src/app/piglernotifier.h \
+    src/core/callproxy.h \
     src/core/callmediabridge.h
 
 SOURCES += \
@@ -55,6 +56,7 @@ SOURCES += \
     src/app/voicerecorder.cpp \
     src/app/piglernotifier.cpp \
     src/symbian/halsymbian.cpp \
+    src/core/callproxy.cpp \
     src/core/callmediabridge.cpp
 
 # The built-in translations; no QML resources and no emoji-rich-text artwork are needed by

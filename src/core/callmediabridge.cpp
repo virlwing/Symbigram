@@ -7,7 +7,7 @@
 #include <string.h>
 
 CallMediaBridge::CallMediaBridge(CallMediaSignalingSink *sink, QObject *parent)
-    : QObject(parent), m_sink(sink), m_media(0), m_udp(0), m_audio(0),
+    : QObject(parent), m_sink(sink), m_media(0), m_udp(0), m_proxy(0), m_audio(0),
       m_timer(0), m_active(false), m_muted(false), m_failed(false), m_error(HAL_OK)
 {
 }
@@ -37,7 +37,7 @@ bool CallMediaBridge::start(const QByteArray &key, bool isCaller,
         stop();
         return false;
     }
-    if (servers.p2p && hal_local_addrs(addrs, 8u, &count) != HAL_OK) count = 0;
+    if (!servers.proxy.enabled && servers.p2p && hal_local_addrs(addrs, 8u, &count) != HAL_OK) count = 0;
     memset(&local, 0, sizeof(local));
     local.port = port;
     for (i = 0u; i < count && i < 8u; i++) {
@@ -49,7 +49,7 @@ bool CallMediaBridge::start(const QByteArray &key, bool isCaller,
     }
     // EKA2L1 can bind UDP without exposing an interface to Qt. In this
     // case the wildcard is only a bind address, never an ICE candidate.
-    const bool direct = servers.p2p && local.family == HAL_ADDR_IPV4;
+    const bool direct = !servers.proxy.enabled && servers.p2p && local.family == HAL_ADDR_IPV4;
     if (!direct) local.family = HAL_ADDR_IPV4;
 
     memset(&audioCfg, 0, sizeof(audioCfg));
@@ -108,6 +108,12 @@ bool CallMediaBridge::start(const QByteArray &key, bool isCaller,
         stop();
         return false;
     }
+    // Do not advertise a local address or send direct checks when proxied.
+    // Start signaling immediately, but hold UDP timers until ASSOCIATE succeeds.
+    if (servers.proxy.enabled) {
+        m_proxy = new CallProxy(this);
+        m_proxy->open(servers.proxy);
+    }
     /* InitialSetup is emitted synchronously from call_media_start(), and its
      * signaling callback checks isActive(), so mark the bridge active first. */
     m_active = true;
@@ -130,7 +136,7 @@ void CallMediaBridge::stop()
 {
     if (m_timer != 0) {
         m_timer->stop();
-        delete m_timer;
+        m_timer->deleteLater();
         m_timer = 0;
     }
     if (m_media != 0) {
@@ -138,6 +144,8 @@ void CallMediaBridge::stop()
         delete m_media;
         m_media = 0;
     }
+    delete m_proxy;
+    m_proxy = 0;
     if (m_audio != 0) {
         hal_audio_stop(m_audio);
         hal_audio_close(m_audio);
@@ -159,6 +167,8 @@ QString CallMediaBridge::statusText() const
 {
     if (!m_active || !m_media) return QLatin1String("Call signaling only");
 
+    if (m_proxy && !m_proxy->error().isEmpty()) return m_proxy->error();
+    if (m_proxy && !m_proxy->ready()) return tr("Connecting to call proxy...");
     if (mediaActive()) return QLatin1String("Encrypted voice");
     if (m_media->dtls_done) return QLatin1String("Securing audio...");
     if (m_media->ice_selected_seen) return tr("Securing voice...");
@@ -196,6 +206,7 @@ QString CallMediaBridge::summary() const
         rejected += r.incoming - r.framed_packets - r.hello_replies;
     }
     QString result = statusText();
+    if (m_proxy && m_proxy->ready()) result += tr("\nSOCKS5 UDP enabled");
     if (m_media->reflector_count)
         result += tr("\nRelays reachable %1/%2, peer matches %3")
                 .arg(replies).arg(m_media->reflector_count).arg(peers);
@@ -223,7 +234,11 @@ void CallMediaBridge::onTick()
 {
     int rc;
     if (!m_active || m_media == 0) return;
-    rc = call_media_tick(m_media, hal_now_ms());
+    if (m_proxy) {
+        m_proxy->poll();
+        if (!m_proxy->ready() && m_proxy->error().isEmpty()) return;
+    }
+    rc = m_proxy && !m_proxy->ready() ? HAL_ERR_CLOSED : call_media_tick(m_media, hal_now_ms());
     if (rc != HAL_OK || call_media_has_failed(m_media)) {
         m_error = rc != HAL_OK ? rc : call_media_last_error(m_media);
         m_failed = true;
@@ -246,6 +261,7 @@ int CallMediaBridge::udpSend(void *ctx, const hal_addr *to, const void *data, ha
 {
     CallMediaBridge *self = static_cast<CallMediaBridge *>(ctx);
     if (self == 0 || self->m_udp == 0) return HAL_ERR_CLOSED;
+    if (self->m_proxy) return self->m_proxy->sendPacket(self->m_udp, to, data, len);
     return hal_udp_send(self->m_udp, to, data, len);
 }
 
@@ -253,6 +269,7 @@ int CallMediaBridge::udpRecv(void *ctx, hal_addr *from, void *buf, hal_size cap,
 {
     CallMediaBridge *self = static_cast<CallMediaBridge *>(ctx);
     if (self == 0 || self->m_udp == 0) return HAL_ERR_CLOSED;
+    if (self->m_proxy) return self->m_proxy->receivePacket(self->m_udp, from, buf, cap, len);
     return hal_udp_recv(self->m_udp, from, buf, cap, len);
 }
 

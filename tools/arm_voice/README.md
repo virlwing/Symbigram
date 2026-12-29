@@ -72,3 +72,43 @@ For a quick comparison, start signed in with the same account and proxy,
 scroll the Chats list four times, switch to Calls and let the reading settle.
 Check that avatars render, the monitor toggles and the connection stays online.
 For deployment, repeat on hardware with media downloads and an active call.
+
+## X6 voice through SOCKS5
+
+Settings → Call proxy is independent of the Telegram connection. Keep MTProto
+for messages and call signaling. Select SOCKS5 for voice only. The server
+must accept SOCKS5 UDP ASSOCIATE and return an IPv4 address. The X6 must be
+able to send UDP to that address. The Test button opens the association
+without saving or calling anyone. It does not test Telegram relay reachability.
+Tap Save for future calls. A proxied call uses relay candidates only and
+ends on proxy failure. Choose Direct and Save to disable the proxy.
+
+### Use the Mac as the proxy
+
+1. Use trusted Wi-Fi shared with the X6. The Mac needs a working route to
+   Telegram UDP. If using a VPN on the Mac, it must allow local network
+   access. The helper uses the Mac's current routing and does not enforce
+   use of a VPN. The phone itself needs no VPN.
+2. From the repository root run `python3 tools/call_proxy.py`. Enter the
+   phone's Wi-Fi IPv4 address when prompted. For EKA2L1 on this Mac press
+   Enter instead. The helper listens on the selected interface on TCP 1080
+   and allocates a UDP port per association. Do not forward router ports.
+3. Enter the printed server, port, username and temporary password in Call
+   proxy. Tap Test, then Save. Leave the helper running during calls.
+   The test session normally closes with zero packets. A call should show
+   sent and received packets when its session closes.
+4. Ctrl+C stops the helper. On restart it generates a new password, so
+   update the phone before the next call. SOCKS5 username/password travels
+   in clear text and the app saves it in local settings. Never reuse an
+   account password. The helper allows only the selected client's IP,
+   UDP to public IPv4 destinations, and replies from contacted endpoints.
+
+### Local regression checks
+
+Run `python3 -B tools/test_call_proxy.py` for the helper protocol tests.
+For the S60 loopback test, use a disposable source copy with
+`tools/arm_voice/callproxy_smoke.cpp` in place of `src/s60/main_s60.cpp`.
+Rebuild, install on the emulator and run once. Check C:/sgptest.txt for
+PASS, then reinstall the normal build. This exercises native TCP, password
+authentication, wildcard relay resolution, SOCKS5 UDP framing, fragment
+rejection, and shutdown without direct fallback. It never calls a contact.
