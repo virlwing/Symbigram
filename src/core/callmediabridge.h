@@ -33,7 +33,8 @@ public:
 
     /// Opens UDP/audio, generates the per-call identity and starts a caller's
     /// InitialSetup. False means the caller should fall back to CallSignaling.
-    bool start(const QByteArray &key, bool isCaller);
+    bool start(const QByteArray &key, bool isCaller,
+               const hal_addr *stunServer = 0);
     void stop();
 
     bool isActive() const { return m_active; }

@@ -87,7 +87,25 @@ static int signaling_send(void *ctx, const hal_u8 *packet, hal_size len)
 static int udp_send(void *ctx, const hal_addr *to, const void *data, hal_size len)
 {
     endpoint *e = (endpoint *)ctx;
-    (void)to;
+
+    /* Tiny fake STUN server: reply to plain Binding probes sent to
+     * 10.0.0.99:3478 with a mapped address.  All other datagrams go to the
+     * peer endpoint as before. */
+    if (to != NULL && to->port == 3478u && len >= 20u) {
+        hal_u8 response[128];
+        hal_size response_len = 0u;
+        hal_addr mapped;
+        const hal_u8 *packet = (const hal_u8 *)data;
+
+        memset(&mapped, 0, sizeof(mapped));
+        mapped.family = HAL_ADDR_IPV4;
+        mapped.ip[0] = 203u; mapped.ip[1] = 0u; mapped.ip[2] = 113u; mapped.ip[3] = 7u;
+        mapped.port = 54321u;
+        if (ice_stun_build_response(packet + 8u, &mapped, "stun-test",
+                                    response, sizeof(response), &response_len) == HAL_OK)
+            return queue_push(&e->udp_in, response, response_len);
+        return HAL_OK;
+    }
     return queue_push(&e->peer->udp_in, data, len);
 }
 
@@ -231,6 +249,10 @@ int main(void)
     hal_s16 spk[CALL_MEDIA_FRAME_SAMPLES];
     hal_u32 phase_a = 0u;
     hal_u32 phase_b = 0u;
+    hal_addr stun;
+    hal_u8 tx[ICE_STUN_TX_LEN];
+    hal_u8 probe[20];
+    hal_size probe_len = 0u;
     unsigned long energy_a = 0;
     unsigned long energy_b = 0;
     hal_u32 samples_a = 0u;
@@ -241,6 +263,15 @@ int main(void)
     for (i = 0; i < (int)CALL_KEY_SIZE; i++) key[i] = (hal_u8)((i * 31 + 7) & 0xff);
     hal_sim_reset();
     hal_sim_set_now_ms(1000u);
+    memset(&stun, 0, sizeof(stun));
+    stun.family = HAL_ADDR_IPV4;
+    stun.ip[0] = 10u; stun.ip[1] = 0u; stun.ip[2] = 0u; stun.ip[3] = 99u;
+    stun.port = 3478u;
+    memset(tx, 0x5a, sizeof(tx));
+    CHECK(ice_stun_build_binding_probe(tx, probe, sizeof(probe), &probe_len) == HAL_OK
+          && probe_len == 20u && probe[0] == 0u && probe[1] == 1u
+          && memcmp(probe + 8u, tx, sizeof(tx)) == 0,
+          "plain STUN Binding probe builder");
 
     CHECK(call_media_init(NULL, key, 1, NULL, NULL) == HAL_ERR_INVAL,
           "null session init rejected");
@@ -253,6 +284,9 @@ int main(void)
         fprintf(stderr, "setup failed\n");
         return 1;
     }
+    CHECK(call_media_set_stun_server(&ep_caller.media, &stun) == HAL_OK
+          && call_media_set_stun_server(&ep_callee.media, &stun) == HAL_OK,
+          "STUN server configured for both endpoints");
     CHECK(ep_caller.media.audio_ssrc != 0u && ep_caller.media.video_ssrc != 0u,
           "caller SSRCs are non-zero");
     CHECK(ep_callee.media.audio_ssrc != 0u && ep_callee.media.video_ssrc != 0u,
@@ -286,7 +320,12 @@ int main(void)
     CHECK(!call_media_has_failed(&ep_caller.media)
           && !call_media_has_failed(&ep_callee.media), "no handshake failure");
     CHECK(ep_caller.media.local_candidate_sent && ep_callee.media.local_candidate_sent,
-          "both sent explicit candidates");
+          "both sent explicit host candidates");
+    CHECK(ep_caller.media.gather_done && ep_callee.media.gather_done
+          && ep_caller.media.reflexive_valid && ep_callee.media.reflexive_valid,
+          "both learned a server-reflexive address");
+    CHECK(ep_caller.media.srflx_candidate_sent && ep_callee.media.srflx_candidate_sent,
+          "both advertised a srflx candidate");
     CHECK(ep_caller.media.ice_selected_seen && ep_callee.media.ice_selected_seen,
           "both ICE agents selected a pair");
     CHECK(ep_caller.media.dtls_done && ep_callee.media.dtls_done,

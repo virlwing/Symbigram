@@ -90,9 +90,9 @@ The call protocol is audio-only: the video flag is zero in `requestCall` and
   app-side AES source was renamed `src/core/aesctr.cpp` so it no longer collides with
   mbedtls `aes.c` as `aes.o`. All 80 active mbedtls sources also passed a cpp.exe
   preflight under the project include paths before the link.
-- The vendored C89 engine's host suite passes 14/14 tests / 446 checks, including
+- The vendored C89 engine's host suite passes 14/14 tests / 450 checks, including
   52 checks for tgcalls V2 InitialSetup, Candidates, MediaState and
-  NegotiateChannels JSON, 17 for runtime-generated ECDSA P-256 call identities, 24 for the call-media session (controller, ICE, DTLS-SRTP, SRTP/RTP, Opus and jitter over host callbacks), 46 for the stateful control channel (gotd-exact
+  NegotiateChannels JSON, 17 for runtime-generated ECDSA P-256 call identities, 28 for the call-media session (controller, ICE, optional STUN server-reflexive gathering, DTLS-SRTP, SRTP/RTP, Opus and jitter over host callbacks), 46 for the stateful control channel (gotd-exact
   sequences/acks, chaining, replay and forged packets), 51 for the two-role
   call-setup controller (setup/candidates/negotiation, remote-offer-first path,
   SSRC capture and ACK draining), 32 for Pion-exact ICE STUN Binding messages,
@@ -123,9 +123,9 @@ The call protocol is audio-only: the video flag is zero in `requestCall` and
    and uses it instead of `CallSignaling` when it can start, otherwise it falls back
    to signaling-only mode. The bridge compiles and links, and the SIS installs and
    launches, but a **live call has not been placed**: EKA2L1 blocks at login and no
-   real X6/account was available. TURN and Telegram ReflectorPort are not
-   implemented, and IPv4 host candidates are the only ICE candidates the engine can
-   gather.
+   real X6/account was available. Telegram-provided IPv4 STUN servers are used for
+   server-reflexive candidates when present; TURN and Telegram ReflectorPort are not
+   implemented.
 2. **Call audio I/O.** The HAL rings are now driven by the bridge in that live path,
    but no live call has exercised them. There is no microphone/earpiece route
    selection, mute, AEC, proximity handling, or interruption/background behavior.

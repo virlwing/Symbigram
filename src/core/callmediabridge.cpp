@@ -17,7 +17,8 @@ CallMediaBridge::~CallMediaBridge()
     stop();
 }
 
-bool CallMediaBridge::start(const QByteArray &key, bool isCaller)
+bool CallMediaBridge::start(const QByteArray &key, bool isCaller,
+                             const hal_addr *stunServer)
 {
     hal_addr addrs[8];
     hal_size count = 0;
@@ -93,6 +94,10 @@ bool CallMediaBridge::start(const QByteArray &key, bool isCaller)
     if (rc != HAL_OK) {
         stop();
         return false;
+    }
+    if (stunServer != 0) {
+        /* Optional NAT aid: a missing STUN answer only means host-only ICE. */
+        (void)call_media_set_stun_server(m_media, stunServer);
     }
     /* InitialSetup is emitted synchronously from call_media_start(), and its
      * signaling callback checks isActive(), so mark the bridge active first. */

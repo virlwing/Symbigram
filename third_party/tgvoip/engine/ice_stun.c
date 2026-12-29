@@ -133,6 +133,20 @@ static int stun_add_integrity_fingerprint(hal_u8 *out, hal_size cap, hal_size *l
     return HAL_OK;
 }
 
+int ice_stun_build_binding_probe(const hal_u8 transaction[ICE_STUN_TX_LEN],
+                                 hal_u8 *out, hal_size cap, hal_size *out_len)
+{
+    if (transaction == NULL || out == NULL || out_len == NULL
+        || cap < STUN_HEADER)
+        return HAL_ERR_INVAL;
+    put16(out, 0x0001u);
+    put16(out + 2u, 0u);
+    put32(out + 4u, STUN_COOKIE);
+    memcpy(out + 8u, transaction, ICE_STUN_TX_LEN);
+    *out_len = STUN_HEADER;
+    return HAL_OK;
+}
+
 int ice_stun_build_request(const ice_stun_request *req, hal_u8 *out,
                            hal_size cap, hal_size *out_len)
 {

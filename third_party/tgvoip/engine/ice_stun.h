@@ -70,6 +70,11 @@ typedef struct ice_stun_request {
 int ice_stun_build_request(const ice_stun_request *req, hal_u8 *out,
                            hal_size cap, hal_size *out_len);
 
+/* Build a plain STUN Binding request (header only, no credentials) for
+ * querying an external STUN server and learning the mapped address. */
+int ice_stun_build_binding_probe(const hal_u8 transaction[ICE_STUN_TX_LEN],
+                                 hal_u8 *out, hal_size cap, hal_size *out_len);
+
 /* Build a Binding Success Response to a request with the given transaction id:
  * XOR-MAPPED-ADDRESS, MESSAGE-INTEGRITY, FINGERPRINT. */
 int ice_stun_build_response(const hal_u8 transaction[ICE_STUN_TX_LEN],

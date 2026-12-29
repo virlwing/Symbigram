@@ -79,6 +79,14 @@ typedef struct call_media {
     hal_u8 local_fp[32];
     hal_u8 remote_fp[32];
     hal_u8 tiebreaker[8];
+    hal_addr gather_server;
+    hal_u8 gather_tx[ICE_STUN_TX_LEN];
+    hal_addr reflexive_addr;
+    hal_u32 gather_attempts;
+    hal_u32 gather_next_ms;
+    int gather_enabled;
+    int gather_done;
+    int reflexive_valid;
     hal_u32 audio_ssrc;
     hal_u32 video_ssrc;
     hal_addr local_addr;
@@ -111,6 +119,7 @@ typedef struct call_media {
     int failed;
     int failed_rc;
     int local_candidate_sent;
+    int srflx_candidate_sent;
     int ice_remote_set;
     int ice_selected_seen;
     int dtls_created;
@@ -130,6 +139,12 @@ int call_media_init(call_media *m, const hal_u8 key[CALL_KEY_SIZE],
                     const call_media_io *io);
 
 /* Caller emits InitialSetup on its first successful call; callee is a no-op. */
+/* Optional: query this STUN server for a server-reflexive candidate.  Call
+ * after init and before start; the host candidate is still advertised
+ * immediately, and the srflx candidate is added later when the Binding
+ * response arrives.  A missing/failed query does not fail the call. */
+int call_media_set_stun_server(call_media *m, const hal_addr *server);
+
 int call_media_start(call_media *m);
 
 /* Feed one sealed updatePhoneCallSignalingData packet (duplicates are ignored). */

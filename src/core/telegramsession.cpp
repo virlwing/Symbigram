@@ -15,8 +15,11 @@
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QHostAddress>
+#include <QAbstractSocket>
 #include <QSet>
 #include <QTimer>
+#include <string.h>
 
 namespace
 {
@@ -29,6 +32,33 @@ namespace
     const int PartSize = 128 * 1024;
     const qint64 BigFileThreshold = Q_INT64_C(10) * 1024 * 1024;
     const int MaxActiveDownloads = 3;
+
+#ifdef SGM_S60V5
+    /// Pick one Telegram-offered IPv4 STUN server for server-reflexive
+    /// candidate gathering. TURN-only connections are not used.
+    bool chooseStunServer(const QList<TgCallConnection> &connections, hal_addr *out)
+    {
+        for (int i = 0; i < connections.size(); ++i) {
+            const TgCallConnection &c = connections.at(i);
+            if (c.kind != TgCallConnection::WebRtc || !c.stun
+                || c.port <= 0 || c.port > 65535 || c.ip.isEmpty())
+                continue;
+            const QHostAddress address(c.ip);
+            if (address.protocol() != QAbstractSocket::IPv4Protocol) continue;
+            const quint32 v = address.toIPv4Address();
+            if (v == 0u) continue;
+            memset(out, 0, sizeof(*out));
+            out->family = HAL_ADDR_IPV4;
+            out->port = quint16(c.port);
+            out->ip[0] = quint8(v >> 24);
+            out->ip[1] = quint8(v >> 16);
+            out->ip[2] = quint8(v >> 8);
+            out->ip[3] = quint8(v);
+            return true;
+        }
+        return false;
+    }
+#endif
 }
 
 int TelegramSession::unixNow() { return int(QDateTime::currentDateTime().toTime_t()); }
@@ -3181,7 +3211,10 @@ void TelegramSession::handlePhoneCall(const TlObject &o)
 #ifdef SGM_S60V5
         delete m_callMedia;
         m_callMedia = new CallMediaBridge(this, this);
-        if (!m_callMedia->start(m_call->key(), m_call->role() == PhoneCall::Caller)) {
+        hal_addr stunServer;
+        const bool haveStun = chooseStunServer(conns, &stunServer);
+        if (!m_callMedia->start(m_call->key(), m_call->role() == PhoneCall::Caller,
+                                haveStun ? &stunServer : 0)) {
             emit log(QLatin1String("call: media bridge unavailable, using signaling only"));
             delete m_callMedia;
             m_callMedia = 0;

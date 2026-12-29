@@ -148,6 +148,37 @@ static void ctrl_event(void *user, call_controller_event event, const void *data
     }
 }
 
+static int send_srflx_candidate(call_media *m)
+{
+    ice_candidate candidate;
+    char sdp[256];
+    hal_size len = 0u;
+    int rc;
+
+    if (m->srflx_candidate_sent || !m->gather_done || !m->reflexive_valid)
+        return HAL_OK;
+    if (m->reflexive_addr.family != HAL_ADDR_IPV4
+        || (m->reflexive_addr.ip[0] == m->local_addr.ip[0]
+            && m->reflexive_addr.ip[1] == m->local_addr.ip[1]
+            && m->reflexive_addr.ip[2] == m->local_addr.ip[2]
+            && m->reflexive_addr.ip[3] == m->local_addr.ip[3]
+            && m->reflexive_addr.port == m->local_addr.port)) {
+        m->srflx_candidate_sent = 1;
+        return HAL_OK;
+    }
+    rc = ice_candidate_host(&candidate, "2", &m->reflexive_addr);
+    if (rc != HAL_OK) return rc;
+    candidate.priority = ice_candidate_priority(ICE_CANDIDATE_TYPE_SRFLX,
+                                                ICE_LOCAL_PREFERENCE, 1);
+    strcpy(candidate.type, "srflx");
+    rc = ice_candidate_format(&candidate, sdp, sizeof(sdp), &len);
+    if (rc != HAL_OK) return rc;
+    rc = call_controller_add_candidate(&m->ctrl, sdp);
+    if (rc != HAL_OK) return fail(m, rc);
+    m->srflx_candidate_sent = 1;
+    return HAL_OK;
+}
+
 static int apply_pending(call_media *m)
 {
     int rc;
@@ -177,6 +208,10 @@ static int apply_pending(call_media *m)
         rc = call_controller_add_candidate(&m->ctrl, m->local_candidate_sdp);
         if (rc != HAL_OK) return fail(m, rc);
         m->local_candidate_sent = 1;
+    }
+    if (m->local_candidate_sent) {
+        rc = send_srflx_candidate(m);
+        if (rc != HAL_OK) return rc;
     }
     return HAL_OK;
 }
@@ -377,6 +412,7 @@ static int drain_udp(call_media *m)
 {
     hal_u8 buf[CALL_MEDIA_MAX_DTLS_PACKET];
     hal_u32 i;
+    ice_stun_message stun;
 
     for (i = 0u; i < 64u; i++) {
         hal_addr from;
@@ -386,6 +422,17 @@ static int drain_udp(call_media *m)
         if (rc == HAL_ERR_AGAIN) break;
         if (rc != HAL_OK) return fail(m, rc);
         if (len == 0u) continue;
+        if (m->gather_enabled && !m->gather_done && ice_stun_is_message(buf, len)
+            && ice_stun_parse(buf, len, &stun) == HAL_OK && stun.is_success
+            && memcmp(stun.transaction, m->gather_tx, ICE_STUN_TX_LEN) == 0) {
+            if (stun.has_xor_mapped && stun.xor_mapped.family == HAL_ADDR_IPV4
+                && stun.xor_mapped.port != 0u) {
+                m->reflexive_addr = stun.xor_mapped;
+                m->reflexive_valid = 1;
+            }
+            m->gather_done = 1;
+            continue;
+        }
         if (ice_stun_is_message(buf, len)) {
             rc = ice_agent_handle_datagram(&m->ice, &from, buf, len,
                                            m->io.now_ms(m->io.ctx), ice_send, m);
@@ -553,6 +600,19 @@ int call_media_init(call_media *m, const hal_u8 key[CALL_KEY_SIZE],
     return HAL_OK;
 }
 
+int call_media_set_stun_server(call_media *m, const hal_addr *server)
+{
+    if (m == NULL || !m->initialized || server == NULL) return HAL_ERR_INVAL;
+    if (server->family != HAL_ADDR_IPV4 || server->port == 0u) return HAL_ERR_INVAL;
+    m->gather_server = *server;
+    m->gather_enabled = 1;
+    m->gather_attempts = 0u;
+    m->gather_done = 0;
+    m->reflexive_valid = 0;
+    m->gather_next_ms = 0u;
+    return HAL_OK;
+}
+
 int call_media_start(call_media *m)
 {
     if (m == NULL || !m->initialized) return HAL_ERR_INVAL;
@@ -582,6 +642,22 @@ int call_media_tick(call_media *m, hal_u32 now_ms)
 
     rc = apply_pending(m);
     if (rc != HAL_OK) return rc;
+    if (m->gather_enabled && !m->gather_done && m->gather_attempts < 2u
+        && (m->gather_attempts == 0u
+            || (hal_s32)(now_ms - m->gather_next_ms) >= 0)) {
+        hal_u8 probe[20];
+        hal_size probe_len = 0u;
+        if (m->gather_attempts == 0u
+            && hal_random(m->gather_tx, ICE_STUN_TX_LEN) != HAL_OK) {
+            m->gather_attempts = 2u;
+        } else if (ice_stun_build_binding_probe(m->gather_tx, probe, sizeof(probe),
+                                               &probe_len) == HAL_OK) {
+            if (m->io.udp_send(m->io.ctx, &m->gather_server, probe, probe_len) == HAL_OK) {
+                m->gather_attempts++;
+                m->gather_next_ms = now_ms + 500u;
+            }
+        }
+    }
     rc = ice_agent_poll(&m->ice, now_ms, ice_send, m);
     if (rc != HAL_OK) return fail(m, rc);
     note_ice_selected(m);

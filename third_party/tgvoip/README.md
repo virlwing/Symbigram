@@ -63,7 +63,7 @@ and all fourteen tests passed on macOS before this status was written.
 | ICE candidates / STUN Binding | `engine/ice_stun.c`, `.h` | Pion-exact Binding request/response, HMAC-SHA1 integrity, CRC32 fingerprint, XOR-MAPPED-ADDRESS, IPv4 candidate parser; 32 checks |
 | host-candidate ICE agent | `engine/ice_agent.c`, `.h` | controlling checks, lite controlled responses, USE-CANDIDATE selection, retransmission, auth rejection; 23 checks |
 | per-call certificate identity | `engine/call_identity.c`, `.h` | runtime ECDSA P-256 key and self-signed X.509 certificate, SHA-256 fingerprint; 17 checks |
-| call-media session | `engine/call_media.c`, `.h` | full controller + ICE + DTLS-SRTP + SRTP/RTP + Opus + jitter session with host signaling/UDP/audio callbacks; 24 checks |
+| call-media session | `engine/call_media.c`, `.h` | full controller + ICE + DTLS-SRTP + SRTP/RTP + Opus + jitter session with host callbacks, optional STUN server-reflexive gathering; 28 checks |
 | V2-to-DTLS call stack | `tests/test_call_stack.c` | signaling -> ICE nomination -> DTLS-SRTP; runtime-generated identities, fingerprints from V2 JSON, keying agreement; 31 checks |
 | DTLS-SRTP handshake | `engine/dtls_srtp.c`, `.h` | mbedtls DTLS 1.2, mutual ECDSA P-256 certificates, SHA-256 fingerprint check, `use_srtp` Aes128CmHmacSha1_80, key export |
 | SRTP | `engine/srtp.c`, `.h` | RTP protection, auth, ROC/wrap, 64-packet replay window |
@@ -101,7 +101,7 @@ PASS: 46 stateful control-channel checks
 PASS: 51 call-controller checks
 PASS: 32 ICE candidate/STUN checks
 PASS: 17 call-identity checks
-PASS: 24 call-media checks
+PASS: 28 call-media checks
 PASS: 23 ICE-agent checks
 PASS: 31 call-stack integration checks
 PASS: 42 DTLS-SRTP loopback checks
@@ -114,7 +114,7 @@ PASS: 41 jitter-buffer checks
 PASS: 23 end-to-end media checks
 ```
 
-That is 446 harness assertions, all passing. CTest reports 14/14 tests passed.
+That is 450 harness assertions, all passing. CTest reports 14/14 tests passed.
 The counts are assertion counts, not code-coverage numbers.
 
 What the tests actually establish:
