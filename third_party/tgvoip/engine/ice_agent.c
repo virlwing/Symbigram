@@ -66,6 +66,36 @@ int ice_agent_add_remote_candidate(ice_agent *a, const ice_candidate *remote)
     return HAL_OK;
 }
 
+static int send_keepalive(ice_agent *a, hal_u32 now_ms,
+                          ice_agent_send_fn send_cb, void *user)
+{
+    ice_stun_request req;
+    hal_u8 packet[ICE_STUN_MAX_MESSAGE];
+    hal_size packet_len;
+    char username[140];
+    int rc;
+
+    if (!a->selected || !a->remote_known || send_cb == NULL) return HAL_OK;
+    strcpy(username, a->remote_ufrag);
+    strcat(username, ":");
+    strcat(username, a->local_ufrag);
+    memset(&req, 0, sizeof(req));
+    rc = hal_random(req.transaction, sizeof(req.transaction));
+    if (rc != HAL_OK) return rc;
+    req.username = username;
+    req.password = a->remote_pwd;
+    req.priority = a->local.priority;
+    memcpy(req.tiebreaker, a->tiebreaker, sizeof(req.tiebreaker));
+    req.controlling = a->controlling;
+    req.use_candidate = 0;
+    rc = ice_stun_build_request(&req, packet, sizeof(packet), &packet_len);
+    if (rc != HAL_OK) return rc;
+    rc = send_cb(user, &a->selected_remote, packet, packet_len);
+    if (rc != HAL_OK) return rc;
+    a->keepalive_next_ms = now_ms + ICE_AGENT_KEEPALIVE_MS;
+    return HAL_OK;
+}
+
 int ice_agent_poll(ice_agent *a, hal_u32 now_ms, ice_agent_send_fn send_cb,
                    void *user)
 {
@@ -73,7 +103,13 @@ int ice_agent_poll(ice_agent *a, hal_u32 now_ms, ice_agent_send_fn send_cb,
     char username[140];
 
     if (a == NULL || !a->ready) return HAL_ERR_INVAL;
-    if (!a->controlling || a->selected || !a->remote_known || send_cb == NULL)
+    if (a->selected) {
+        if (send_cb != NULL && (a->keepalive_next_ms == 0u
+                                || (hal_s32)(now_ms - a->keepalive_next_ms) >= 0))
+            return send_keepalive(a, now_ms, send_cb, user);
+        return HAL_OK;
+    }
+    if (!a->controlling || !a->remote_known || send_cb == NULL)
         return HAL_OK;
 
     for (i = 0u; i < a->check_count; i++) {

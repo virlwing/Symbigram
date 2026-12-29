@@ -97,6 +97,7 @@ int main(void)
     ice_stun_request badreq;
     hal_u8 badpkt[ICE_STUN_MAX_MESSAGE];
     hal_size badlen;
+    ice_stun_message keepmsg;
     int i;
 
     hal_sim_reset();
@@ -121,6 +122,22 @@ int main(void)
           && selected.port == b.local.addr.port
           && selected.ip[3] == b.local.addr.ip[3], "A selected B");
     CHECK(!a.overflow && !b.overflow, "queues did not overflow");
+
+    /* After nomination both sides keep the NAT mapping alive with a STUN
+     * Binding request; no new check is generated within 5 seconds. */
+    CHECK(ice_agent_poll(&a.agent, 2000u, queue_send, &a) == HAL_OK && a.count == 1,
+          "A sends one keepalive after selection");
+    CHECK(a.count == 1 && ice_stun_parse(a.packets[0], a.lens[0], &keepmsg) == HAL_OK
+          && keepmsg.is_request && !keepmsg.use_candidate && keepmsg.has_username
+          && keepmsg.has_integrity && keepmsg.has_fingerprint,
+          "keepalive is an authenticated Binding request without nomination");
+    CHECK(ice_agent_poll(&a.agent, 6999u, queue_send, &a) == HAL_OK && a.count == 1,
+          "no keepalive before the 5 s interval");
+    CHECK(ice_agent_poll(&a.agent, 7000u, queue_send, &a) == HAL_OK && a.count == 2,
+          "next keepalive after 5 s");
+    CHECK(ice_agent_handle_datagram(&b.agent, &a.local.addr, a.packets[0], a.lens[0],
+                                    2000u, queue_send, &b) == HAL_OK && b.count == 1,
+          "controlled peer answers the keepalive");
 
     /* Retransmission is timer-driven and uses the same pending check. */
     hal_sim_reset();

@@ -61,7 +61,7 @@ and all fourteen tests passed on macOS before this status was written.
 | stateful control channel | `engine/call_control.c`, `.h` | gotd-exact sequences/acks, chaining, replay window, message callbacks; 46 checks |
 | call-setup controller | `engine/call_controller.c`, `.h` | V2 InitialSetup/Candidates/NegotiateChannels state machine for both roles, ACK draining; 51 checks |
 | ICE candidates / STUN Binding | `engine/ice_stun.c`, `.h` | Pion-exact Binding request/response, HMAC-SHA1 integrity, CRC32 fingerprint, XOR-MAPPED-ADDRESS, IPv4 candidate parser; 32 checks |
-| host-candidate ICE agent | `engine/ice_agent.c`, `.h` | controlling checks, lite controlled responses, USE-CANDIDATE selection, retransmission, auth rejection; 23 checks |
+| host-candidate ICE agent | `engine/ice_agent.c`, `.h` | controlling checks, lite controlled responses, USE-CANDIDATE selection, retransmission, auth rejection, post-nomination STUN keepalives; 28 checks |
 | per-call certificate identity | `engine/call_identity.c`, `.h` | runtime ECDSA P-256 key and self-signed X.509 certificate, SHA-256 fingerprint; 17 checks |
 | call-media session | `engine/call_media.c`, `.h` | full controller + ICE + DTLS-SRTP + SRTP/RTP + Opus + jitter session with host callbacks, optional STUN server-reflexive gathering; 28 checks |
 | V2-to-DTLS call stack | `tests/test_call_stack.c` | signaling -> ICE nomination -> DTLS-SRTP; runtime-generated identities, fingerprints from V2 JSON, keying agreement; 31 checks |
@@ -102,7 +102,7 @@ PASS: 51 call-controller checks
 PASS: 32 ICE candidate/STUN checks
 PASS: 17 call-identity checks
 PASS: 28 call-media checks
-PASS: 23 ICE-agent checks
+PASS: 28 ICE-agent checks
 PASS: 31 call-stack integration checks
 PASS: 42 DTLS-SRTP loopback checks
 PASS: 22 SRTP checks against tests/vectors/srtp_golden.txt
@@ -114,7 +114,7 @@ PASS: 41 jitter-buffer checks
 PASS: 23 end-to-end media checks
 ```
 
-That is 450 harness assertions, all passing. CTest reports 14/14 tests passed.
+That is 455 harness assertions, all passing. CTest reports 14/14 tests passed.
 The counts are assertion counts, not code-coverage numbers.
 
 What the tests actually establish:

@@ -90,14 +90,15 @@ The call protocol is audio-only: the video flag is zero in `requestCall` and
   app-side AES source was renamed `src/core/aesctr.cpp` so it no longer collides with
   mbedtls `aes.c` as `aes.o`. All 80 active mbedtls sources also passed a cpp.exe
   preflight under the project include paths before the link.
-- The vendored C89 engine's host suite passes 14/14 tests / 450 checks, including
+- The vendored C89 engine's host suite passes 14/14 tests / 455 checks, including
   52 checks for tgcalls V2 InitialSetup, Candidates, MediaState and
   NegotiateChannels JSON, 17 for runtime-generated ECDSA P-256 call identities, 28 for the call-media session (controller, ICE, optional STUN server-reflexive gathering, DTLS-SRTP, SRTP/RTP, Opus and jitter over host callbacks), 46 for the stateful control channel (gotd-exact
   sequences/acks, chaining, replay and forged packets), 51 for the two-role
   call-setup controller (setup/candidates/negotiation, remote-offer-first path,
   SSRC capture and ACK draining), 32 for Pion-exact ICE STUN Binding messages,
-  HMAC/fingerprint verification and IPv4 candidate parsing, and 23 for two
-  host-candidate ICE agents completing checks/nomination over an in-memory link,
+  HMAC/fingerprint verification and IPv4 candidate parsing, and 28 for two
+  host-candidate ICE agents completing checks/nomination, retransmission and
+  post-nomination keepalives over an in-memory link,
   and 31 for the full V2-signaling -> ICE -> DTLS-SRTP call stack with
   runtime-generated identities, fingerprints learned through the signaling and
   matching SRTP key export.
