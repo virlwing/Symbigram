@@ -1,12 +1,8 @@
 /*
  * Minimal ICE agent with host candidates.
  *
- * The caller/controlling side sends Binding requests (aggressive nomination
- * via USE-CANDIDATE) and the callee/controlled side answers them; the latter
- * is an ICE-lite agent.  The host owns the UDP socket: send_cb transmits one
- * datagram and inbound datagrams are passed to ice_agent_handle_datagram()
- * after STUN/DTLS demultiplexing with ice_stun_is_message().  No TURN or
- * Telegram ReflectorPort is implemented here.
+ * The controlling side nominates with USE-CANDIDATE. Relay checklists
+ * initiate connectivity checks on both sides. The host owns the socket.
  */
 
 #ifndef TGVOIP_ICE_AGENT_H
@@ -36,6 +32,7 @@ typedef struct ice_agent_config {
 
 typedef struct ice_agent_check {
     hal_addr remote;
+    hal_u32 tag; /* Logical peer on a multiplexed relay, zero for ordinary ICE. */
     hal_u8 tx[ICE_STUN_TX_LEN];
     int have_tx;
     unsigned int attempts;
@@ -55,6 +52,11 @@ typedef struct ice_agent {
     ice_candidate local;
     ice_agent_check checks[ICE_AGENT_MAX_REMOTE];
     unsigned int check_count;
+    /* Set by the relay before handling an incoming packet and by poll()
+     * before synchronous sends. Pinned to the nominated tag on selection. */
+    hal_u32 packet_tag;
+    int relay_checks;
+    unsigned int requests, successes, rejected;
     int selected;
     hal_addr selected_remote;
     hal_u32 keepalive_next_ms;
@@ -62,11 +64,12 @@ typedef struct ice_agent {
 
 int ice_agent_init(ice_agent *a, const ice_agent_config *cfg);
 int ice_agent_set_remote(ice_agent *a, const char *ufrag, const char *pwd);
+int ice_agent_add_tagged_candidate(ice_agent *a, const ice_candidate *remote, hal_u32 tag);
 int ice_agent_add_remote_candidate(ice_agent *a, const ice_candidate *remote);
 
 /*
  * Periodic tick.  Before selection the controlling agent sends/retransmits
- * checks; the controlled/lite agent does nothing.  After selection both sides
+ * checks. Controlled relay checks omit nomination.  After selection both sides
  * send a STUN Binding keepalive every ICE_AGENT_KEEPALIVE_MS so a NAT mapping
  * does not silently expire during a long call.  now_ms is optional; pass 0 for
  * an immediate first controlling check.

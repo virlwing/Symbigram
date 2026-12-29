@@ -489,6 +489,8 @@ static int drain_udp(call_media *m)
                                            m->io.now_ms(m->io.ctx), sender_for(route), m);
             /* A valid ICE transaction also proves relay reachability.
              * A datagram with correct framing alone proves nothing. */
+            if (rc == HAL_ERR_INVAL || rc == HAL_ERR_UNSUPPORTED)
+                ++agent_for(m, route)->rejected;
             if (rc == HAL_OK && route >= REFLECTOR)
                 m->reflectors[route - REFLECTOR].ready = 1;
             note_ice_selected(m);

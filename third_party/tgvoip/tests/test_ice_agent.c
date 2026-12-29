@@ -153,6 +153,37 @@ int main(void)
     CHECK(ice_agent_poll(&c.agent, 1100u, queue_send, &c) == HAL_OK && c.count == 2,
           "retransmit after RTO");
 
+    /* Both tags share an IP and port. A valid reply on the other tag
+     * cannot select the wrong interface. Controlled probes never nominate. */
+    CHECK(init_ep(&c, 1, "cU", "cPwd", 3, 40002u, 0x33u) == HAL_OK &&
+          init_ep(&d, 0, "dU", "dPwd", 4, 40003u, 0x44u) == HAL_OK &&
+          ice_agent_set_remote(&c.agent, "dU", "dPwd") == HAL_OK &&
+          ice_agent_set_remote(&d.agent, "cU", "cPwd") == HAL_OK,
+          "init relay endpoints");
+    c.agent.relay_checks = d.agent.relay_checks = 1;
+    CHECK(ice_agent_add_tagged_candidate(&c.agent, &d.local, 11) == HAL_OK &&
+          ice_agent_add_tagged_candidate(&c.agent, &d.local, 22) == HAL_OK &&
+          ice_agent_add_tagged_candidate(&d.agent, &c.local, 33) == HAL_OK,
+          "two tags share one relay address");
+    CHECK(ice_agent_poll(&d.agent, 0, queue_send, &d) == HAL_OK && d.count == 1 &&
+          ice_stun_parse(d.packets[0], d.lens[0], &keepmsg) == HAL_OK &&
+          !keepmsg.use_candidate && !keepmsg.controlling, "controlled relay probe");
+    c.agent.packet_tag = 11;
+    CHECK(deliver(&d, &c, 10) == HAL_OK && deliver(&c, &d, 20) == HAL_OK &&
+          !c.agent.selected && !d.agent.selected && d.agent.successes == 1,
+          "controlled success alone never selects");
+    CHECK(ice_agent_poll(&c.agent, 30, queue_send, &c) == HAL_OK && c.count == 2,
+          "probe both interfaces independently");
+    CHECK(ice_agent_handle_datagram(&d.agent, &c.local.addr, c.packets[0], c.lens[0],
+          40, queue_send, &d) == HAL_OK && d.count == 1 && d.agent.selected,
+          "controlling nomination selects at controlled end");
+    CHECK(c.agent.packet_tag == 22 && ice_agent_handle_datagram(&c.agent, &d.local.addr,
+          d.packets[0], d.lens[0], 50, queue_send, &c) == HAL_ERR_INVAL && !c.agent.selected,
+          "reject a valid reply carried on the wrong tag");
+    c.agent.packet_tag = 11;
+    CHECK(deliver(&d, &c, 60) == HAL_OK && c.agent.selected && c.agent.successes == 1,
+          "same reply selects its actual tag");
+
     /* A request with bad integrity must be dropped without a reply. */
     hal_sim_reset();
     CHECK(init_ep(&e, 0, "eU", "ePwd", 5, 40004u, 0x55u) == HAL_OK, "init controlled E");

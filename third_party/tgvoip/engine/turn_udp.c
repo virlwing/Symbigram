@@ -65,6 +65,7 @@ static void peer_attr(hal_u8 *p, const hal_addr *a)
 static int address(hal_addr *a, const hal_u8 *v, unsigned int n)
 {
     if (n != 8u || u16(v) != 1u) return 0;
+    memset(a, 0, sizeof(*a));
     a->family = HAL_ADDR_IPV4;
     a->port = (hal_u16)(u16(v + 2) ^ 0x2112u);
     put32(a->ip, u32(v + 4) ^ COOKIE);
@@ -109,6 +110,7 @@ int call_media_set_turn_server(call_media *m, const hal_addr *server,
     strcpy(t->user, user);
     strcpy(t->password, password);
     t->ice = m->ice;
+    t->ice.relay_checks = 1;
     t->enabled = 1;
     return HAL_OK;
 }

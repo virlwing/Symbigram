@@ -49,6 +49,11 @@ int ice_agent_set_remote(ice_agent *a, const char *ufrag, const char *pwd)
 
 int ice_agent_add_remote_candidate(ice_agent *a, const ice_candidate *remote)
 {
+    return ice_agent_add_tagged_candidate(a, remote, 0u);
+}
+
+int ice_agent_add_tagged_candidate(ice_agent *a, const ice_candidate *remote, hal_u32 tag)
+{
     ice_agent_check *check;
     unsigned int i;
 
@@ -56,12 +61,13 @@ int ice_agent_add_remote_candidate(ice_agent *a, const ice_candidate *remote)
         || remote->addr.family != HAL_ADDR_IPV4 || strcmp(remote->transport, "udp") != 0)
         return HAL_ERR_INVAL;
     for (i = 0u; i < a->check_count; i++) {
-        if (addr_equal(&a->checks[i].remote, &remote->addr)) return HAL_OK;
+        if (a->checks[i].tag == tag && addr_equal(&a->checks[i].remote, &remote->addr)) return HAL_OK;
     }
     if (a->check_count >= ICE_AGENT_MAX_REMOTE) return HAL_ERR_NOMEM;
     check = &a->checks[a->check_count];
     memset(check, 0, sizeof(*check));
     check->remote = remote->addr;
+    check->tag = tag;
     a->check_count++;
     return HAL_OK;
 }
@@ -109,7 +115,7 @@ int ice_agent_poll(ice_agent *a, hal_u32 now_ms, ice_agent_send_fn send_cb,
             return send_keepalive(a, now_ms, send_cb, user);
         return HAL_OK;
     }
-    if (!a->controlling || !a->remote_known || send_cb == NULL)
+    if ((!a->controlling && !a->relay_checks) || !a->remote_known || send_cb == NULL)
         return HAL_OK;
 
     for (i = 0u; i < a->check_count; i++) {
@@ -119,7 +125,11 @@ int ice_agent_poll(ice_agent *a, hal_u32 now_ms, ice_agent_send_fn send_cb,
         hal_size packet_len;
         int rc;
 
-        if (check->valid || check->attempts >= ICE_AGENT_MAX_ATTEMPTS) continue;
+        /* A relay can answer registration well before the peer is ready.
+         * Preserve fast initial checks, then probe at most once per second
+         * through the remaining setup window. */
+        unsigned int limit = a->relay_checks ? 18u : ICE_AGENT_MAX_ATTEMPTS;
+        if (check->valid || check->attempts >= limit) continue;
         if (check->attempts != 0u && (hal_s32)(now_ms - check->next_ms) < 0) continue;
 
         if (!check->have_tx) {
@@ -136,14 +146,16 @@ int ice_agent_poll(ice_agent *a, hal_u32 now_ms, ice_agent_send_fn send_cb,
         req.password = a->remote_pwd;
         req.priority = a->local.priority;
         memcpy(req.tiebreaker, a->tiebreaker, sizeof(req.tiebreaker));
-        req.controlling = 1;
-        req.use_candidate = 1;
+        req.controlling = a->controlling;
+        req.use_candidate = a->controlling;
         rc = ice_stun_build_request(&req, packet, sizeof(packet), &packet_len);
         if (rc != HAL_OK) return rc;
+        a->packet_tag = check->tag;
         rc = stun_send(send_cb, user, &check->remote, packet, packet_len);
         if (rc != HAL_OK) return rc;
         check->attempts++;
-        check->next_ms = now_ms + ICE_AGENT_RTO_MS;
+        check->next_ms = now_ms + (a->relay_checks && check->attempts >= 4u
+                                   ? 1000u : ICE_AGENT_RTO_MS);
     }
     return HAL_OK;
 }
@@ -180,7 +192,8 @@ int ice_agent_handle_datagram(ice_agent *a, const hal_addr *from,
             rc = stun_send(send_cb, user, from, response, response_len);
             if (rc != HAL_OK) return rc;
         }
-        if (msg.use_candidate) {
+        ++a->requests;
+        if (msg.use_candidate && !a->controlling && msg.has_role && msg.controlling) {
             a->selected = 1;
             a->selected_remote = *from;
         }
@@ -192,10 +205,14 @@ int ice_agent_handle_datagram(ice_agent *a, const hal_addr *from,
     if (ice_stun_verify(data, len, a->remote_pwd) != HAL_OK) return HAL_ERR_INVAL;
     for (i = 0u; i < a->check_count; i++) {
         ice_agent_check *check = &a->checks[i];
-        if (check->have_tx && memcmp(check->tx, msg.transaction, ICE_STUN_TX_LEN) == 0) {
+        if (check->have_tx && check->tag == a->packet_tag && addr_equal(&check->remote, from) &&
+            memcmp(check->tx, msg.transaction, ICE_STUN_TX_LEN) == 0) {
+            ++a->successes;
             check->valid = 1;
-            a->selected = 1;
-            a->selected_remote = *from;
+            if (a->controlling) {
+                a->selected = 1;
+                a->selected_remote = *from;
+            }
             (void)now_ms;
             return HAL_OK;
         }

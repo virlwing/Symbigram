@@ -166,7 +166,7 @@ static int fake_turn(endpoint *e, const hal_u8 *p, hal_size len)
 
 /* Echo the special control marker, then forward intact addressed frames.
  * Drop the first hello so premature advertising and missing retries fail. */
-static int lose_caller_ack;
+static int lose_caller_ack, delayed_peer;
 static int fake_reflector(endpoint *e, const hal_u8 *p, hal_size n)
 {
     static const hal_u8 suffix[24] = {
@@ -179,6 +179,12 @@ static int fake_reflector(endpoint *e, const hal_u8 *p, hal_size n)
         memcpy(e->registered, p, 16u);
         if (lose_caller_ack && e == &ep_caller) return HAL_OK;
         return queue_push(&e->udp_in, p, 28u);
+    }
+    if (delayed_peer && n >= 24u) {
+        /* First signalled interface never answers. The real one comes up
+         * well after all seven of the original probes would be exhausted. */
+        if (hal_now_ms() < 4000u || (e == &ep_caller && p[12] == 42 &&
+            !p[13] && !p[14] && !p[15])) return HAL_OK;
     }
     if (n < 24u || memcmp(e->peer->registered, p, 16u) ||
         memcmp(e->registered+12, p+16, 4u) || p[20] || p[21]) return HAL_ERR_INVAL;
@@ -418,6 +424,13 @@ static int run_call(void)
         CHECK(call_media_set_reflector(&ep_caller.media, &server, 3, tag) == HAL_OK &&
               call_media_set_reflector(&ep_callee.media, &server, 3, tag) == HAL_OK,
               "configure reflector");
+        if (delayed_peer) {
+            reflector_port *r = &ep_caller.media.reflectors[1];
+            const char *stale = "candidate:4 1 udp 100 reflector-3-42.reflector 599 typ relay";
+            CHECK(reflector_candidate(r, stale) == HAL_OK &&
+                  reflector_candidate(r, stale) == HAL_OK && r->ice.check_count == 1,
+                  "deduplicate an inactive interface");
+        }
         CHECK(reflector_candidate(&ep_caller.media.reflectors[1],
               "candidate:4 1 udp 100 reflector-1-42.reflector 599 typ relay") == HAL_ERR_INVAL &&
               reflector_candidate(&ep_caller.media.reflectors[1],
@@ -473,6 +486,12 @@ static int run_call(void)
         CHECK(ep_caller.hellos >= 2 && ep_callee.hellos >= 2 &&
               ep_caller.media.reflectors[1].ice.selected && ep_callee.media.reflectors[1].ice.selected,
               "reflector handshake retries and nomination");
+        if (delayed_peer) {
+            const ice_agent *a = &ep_caller.media.reflectors[1].ice;
+            CHECK(a->check_count == 2 && a->packet_tag == a->checks[1].tag &&
+                  a->checks[1].attempts > 4 && a->successes && a->requests,
+                  "late second tag succeeds with bidirectional relay checks");
+        }
         if (lose_caller_ack) {
             const reflector_port *matched = &ep_caller.media.reflectors[1];
             CHECK(matched->hello_sent >= 3 && matched->checks_sent &&
@@ -568,7 +587,7 @@ static int run_call(void)
         reflector_port *r = &ep_caller.media.reflectors[1];
         memset(invalid, 0, sizeof(invalid));
         memcpy(invalid, r->tag, 16u);
-        memcpy(invalid+16, r->remote, 4u);
+        memcpy(invalid+16, ep_callee.media.reflectors[1].tag+12, 4u);
         invalid[23] = 8;
         CHECK(reflector_receive(&ep_caller.media, &server, invalid, &size) == 1,
               "reject truncated reflector payload");
@@ -576,6 +595,13 @@ static int run_call(void)
         invalid[16] ^= 1;
         CHECK(reflector_receive(&ep_caller.media, &server, invalid, &size) == 1,
               "reject mismatched sender tag");
+        CHECK(r->malformed && r->other_tag, "malformed and unrelated frames counted separately");
+        if (delayed_peer) {
+            memset(invalid+16, 0, 4u);
+            invalid[16] = 42;
+            CHECK(reflector_receive(&ep_caller.media, &server, invalid, &size) == 1 &&
+                  r->ice.packet_tag == r->ice.checks[1].tag, "lock selected tag for voice");
+        }
         CHECK(forwarded > 240 && !blocked, "all media through reflector framing");
     } else if (relay_mode) {
         CHECK(ep_caller.media.turn.selected && ep_callee.media.turn.selected,
@@ -624,6 +650,10 @@ int main(void)
     relay_mode = 2;
     forwarded = blocked = 0;
     if (run_call()) return 1;
+    delayed_peer = 1;
+    forwarded = blocked = 0;
+    if (run_call()) return 1;
+    delayed_peer = 0;
     lose_caller_ack = 1;
     forwarded = blocked = 0;
     return run_call();

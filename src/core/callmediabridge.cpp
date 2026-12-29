@@ -181,8 +181,9 @@ QString CallMediaBridge::statusText() const
             if (r.ready && r.have_peer) ++matched;
             if (r.advertised && r.have_peer && !r.failed) ++checking;
         }
-        if (m_media->turn.allocated) return tr("Checking TURN path");
         if (checking) return tr("Checking relay connection");
+        if (m_media->turn.allocated && !m_media->turn.failed && m_media->turn.permitted)
+            return tr("Checking TURN path");
         if (!ready) return tr("Waiting for relay replies");
         if (!matched) return tr("Waiting for peer relay");
         return tr("Checking relay connection");
@@ -194,25 +195,42 @@ QString CallMediaBridge::summary() const
 {
     if (!m_media) return m_failureSummary;
     int replies = 0, peers = 0;
-    unsigned int sent = 0, attempts = 0, checks = 0, incoming = 0, rejected = 0;
+    unsigned int incoming = 0, malformed = 0, other = 0, early = 0, tags = 0;
+    unsigned int probes = 0, requests = 0, successes = 0, rejected = 0;
     for (int i = 0; i < m_media->reflector_count; ++i) {
         const reflector_port &r = m_media->reflectors[i];
         if (r.ready) ++replies;
         if (r.have_peer) ++peers;
-        attempts += r.attempts;
-        sent += r.hello_sent;
-        checks += r.checks_sent;
         incoming += r.incoming;
-        rejected += r.incoming - r.framed_packets - r.hello_replies;
+        malformed += r.malformed;
+        other += r.other_tag;
+        early += r.pre_ice;
+        tags += r.ice.check_count;
+        probes += r.checks_sent;
+        requests += r.ice.requests;
+        successes += r.ice.successes;
+        rejected += r.ice.rejected;
     }
     QString result = statusText();
-    if (m_proxy && m_proxy->ready()) result += tr("\nSOCKS5 UDP enabled");
+    result += m_proxy ? tr("\nCall proxy: SOCKS5") : tr("\nCall proxy: off");
     if (m_media->reflector_count)
         result += tr("\nRelays reachable %1/%2, peer matches %3")
                 .arg(replies).arg(m_media->reflector_count).arg(peers);
-    if (attempts && !m_media->ice_selected_seen) {
-        result += tr("\nRegistrations queued %1/%2, checks %3").arg(sent).arg(attempts).arg(checks);
-        result += tr("\nRelay packets in %1, bad frames %2").arg(incoming).arg(rejected);
+    if (!m_media->ice_selected_seen) {
+        if (m_media->reflector_count) {
+            result += tr("\nPeer tags %1, relay packets %2").arg(tags).arg(incoming);
+            result += tr("\nICE probes sent %1, replies %2").arg(probes).arg(successes);
+            result += tr("\nPeer checks %1, ICE rejected %2").arg(requests).arg(rejected);
+            result += tr("\nOther tags %1, malformed %2").arg(other).arg(malformed);
+            if (early) result += tr("\nEarly data packets %1").arg(early);
+        }
+        const turn_udp &t = m_media->turn;
+        if (t.enabled) {
+            if (t.failed) result += tr("\nTURN failed");
+            else if (!t.allocated) result += tr("\nTURN allocation pending");
+            else result += tr("\nTURN peers %1/%2, replies %3")
+                    .arg(t.permitted).arg(t.ice.check_count).arg(t.ice.successes);
+        }
     }
     if (m_media->media_started)
         result += tr("\nAudio packets sent %1, received %2")

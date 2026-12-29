@@ -43,6 +43,7 @@ int call_media_set_reflector(call_media *m, const hal_addr *server,
     r->server = *server;
     r->id = id;
     r->ice = m->ice;
+    r->ice.relay_checks = 1;
     r->ice.local.addr = *server;
     r->ice.local.priority = ice_candidate_priority(ICE_CANDIDATE_TYPE_RELAY,
                                                    ICE_LOCAL_PREFERENCE, 1);
@@ -71,8 +72,7 @@ int reflector_candidate(reflector_port *r, const char *sdp)
         if (tag > (0xffffffffu - d) / 10u) return HAL_ERR_INVAL;
         tag = tag * 10u + d;
     }
-    if (!tag || strncmp(p, ".reflector ", 11u) ||
-        (r->have_peer && tag_number(r->remote) != tag)) return HAL_ERR_INVAL;
+    if (!tag || strncmp(p, ".reflector ", 11u)) return HAL_ERR_INVAL;
     /* Reuse strict SDP field validation, replacing only the synthetic name.
      * The sole remote address on this private checklist is the relay. */
     len = (hal_size)(name - sdp);
@@ -82,11 +82,9 @@ int reflector_candidate(reflector_port *r, const char *sdp)
     if (ice_candidate_parse(tmp, &c) != HAL_OK || c.component != 1 ||
         strcmp(c.type, "relay") || c.addr.port != r->server.port) return HAL_ERR_INVAL;
     c.addr = r->server;
-    if (ice_agent_add_remote_candidate(&r->ice, &c) != HAL_OK) return HAL_ERR_INVAL;
-    r->remote[0] = (hal_u8)tag;
-    r->remote[1] = (hal_u8)(tag >> 8);
-    r->remote[2] = (hal_u8)(tag >> 16);
-    r->remote[3] = (hal_u8)(tag >> 24);
+    /* Different peer interfaces may advertise different tags on one
+     * reflector. Keep the checks independent even though the IP is shared. */
+    if (ice_agent_add_tagged_candidate(&r->ice, &c, tag) != HAL_OK) return HAL_ERR_INVAL;
     r->have_peer = 1;
     return HAL_OK;
 }
@@ -106,6 +104,7 @@ int reflector_send(void *ctx, const hal_addr *to, const void *data, hal_size n)
 {
     call_media *m = (call_media *)ctx;
     int slot = find_server(m, to);
+    unsigned int i;
     reflector_port *r;
     hal_u8 *p = m->reflector_wire;
     hal_size padded = (n+3u) & ~3u;
@@ -117,7 +116,9 @@ int reflector_send(void *ctx, const hal_addr *to, const void *data, hal_size n)
     if (!r->ready && (!r->advertised || !ice_stun_is_message((const hal_u8 *)data, n)))
         return HAL_ERR_INVAL;
     memcpy(p, r->tag, 12u);
-    memcpy(p+12, r->remote, 4u);
+    if (!r->ice.packet_tag) return HAL_ERR_INVAL;
+    for (i = 0; i < 4u; ++i)
+        p[12+i] = (hal_u8)(r->ice.packet_tag >> (8u*i));
     memcpy(p+16, r->tag+12, 4u);
     p[20] = p[21] = 0;
     p[22] = (hal_u8)(n >> 8);
@@ -126,7 +127,8 @@ int reflector_send(void *ctx, const hal_addr *to, const void *data, hal_size n)
     memset(p+24+n, 0, padded-n);
     {
         int rc = m->io.udp_send(m->io.ctx, &r->server, p, 24u+padded);
-        if (rc == HAL_OK && !r->ice.selected && ice_stun_is_message((const hal_u8 *)data, n))
+        if (rc == HAL_OK && !r->ice.selected && ice_stun_is_message(p+24, n) &&
+            p[24] == 0 && p[25] == 1)
             ++r->checks_sent;
         return rc;
     }
@@ -142,22 +144,37 @@ int reflector_receive(call_media *m, const hal_addr *from, hal_u8 *p, hal_size *
     if (slot < 0) return 0;
     r = &m->reflectors[slot];
     ++r->incoming;
-    if (*n < 16u || memcmp(p, r->tag, 12u)) return 1;
-    if (r->failed || memcmp(p+12, r->tag+12, 4u) || *n < 24u) return 1;
+    if (r->failed) return 1;
+    if (*n < 24u) { ++r->malformed; return 1; }
+    if (memcmp(p, r->tag, 16u)) { ++r->other_tag; return 1; }
     if (*n >= 28u) {
         for (i = 16u; i < 28u && p[i] == 255u; ++i) {}
         if (i == 28u) {
             ++r->hello_replies;
-            if (!r->ready && r->advertised && !r->ice.selected && r->ice.check_count)
-                r->ice.checks[0].attempts = 0;
+            if (!r->ready && r->advertised && !r->ice.selected)
+                for (i = 0; i < r->ice.check_count; ++i) r->ice.checks[i].attempts = 0;
             r->ready = 1;
             return 1;
         }
     }
-    if (!r->have_peer || memcmp(p+16, r->remote, 4u) || p[20] || p[21]) return 1;
     size = ((hal_size)p[22] << 8) + p[23];
-    if (!size || size > CALL_MEDIA_MAX_DTLS_PACKET ||
-        *n != 24u + ((size+3u) & ~3u)) return 1;
+    if (p[20] || p[21] || !size || size > CALL_MEDIA_MAX_DTLS_PACKET ||
+        *n != 24u + ((size+3u) & ~3u)) {
+        ++r->malformed;
+        return 1;
+    }
+    for (i = 0; i < r->ice.check_count; ++i)
+        if (r->ice.checks[i].tag == tag_number(p+16)) break;
+    if (i == r->ice.check_count ||
+        (r->ice.selected && r->ice.packet_tag != r->ice.checks[i].tag)) {
+        ++r->other_tag;
+        return 1;
+    }
+    if (!r->ice.selected && !ice_stun_is_message(p+24, size)) {
+        ++r->pre_ice;
+        return 1;
+    }
+    r->ice.packet_tag = r->ice.checks[i].tag;
     ++r->framed_packets;
     memmove(p, p+24, size);
     *n = size;
