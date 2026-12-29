@@ -1,0 +1,173 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Symbigram · X6 voice simulator</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#f2f5f7;color:#152d40;font:16px/1.48 system-ui,sans-serif}
+main{width:min(1060px,94%);margin:34px auto}
+header,section,details{padding:clamp(16px,3vw,30px);border:1px solid #d5dfe6;border-radius:16px;background:white;margin-bottom:16px}
+header{background:#102e47;color:white;border:0}
+small,summary,label,.label{font-weight:620;font-size:14px}
+header small{color:#86ded5;letter-spacing:1.9px;font-size:12px}
+h1,h2,p{margin:0}h1{font-size:clamp(26px,4vw,40px);margin:6px 0;letter-spacing:-1px}
+header p{color:#d4e5ef;max-width:740px}
+h2{font-size:20px;letter-spacing:-.4px}
+.row{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:12px}
+.grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:22px;margin-top:22px}
+select,button,.file{font:inherit;font-weight:550;color:#184463;background:#f3f8fc;border:1px solid #c8d9e3;border-radius:8px;padding:8px 12px;max-width:100%;cursor:pointer}
+button:hover,.file:hover{background:#def1f7}
+input[type=range]{width:100%;accent-color:#096da0;cursor:pointer;margin:12px 0 2px}
+output{color:#036a81;float:right;font-weight:700}
+.num,output{font-variant-numeric:tabular-nums}
+.num{font-size:clamp(24px,3vw,34px);font-weight:620;letter-spacing:-.8px;display:block}
+.muted,details p{color:#536a7c;font-size:14px}
+.metrics{border-top:1px solid #dfebf1;padding-top:18px}
+#status{font-size:14px;color:#0b6358;background:#dff5ee;padding:6px 10px;border-radius:6px;font-weight:650}
+#status.warn{color:#943909;background:#fff0df}
+canvas{display:block;width:100%;height:230px;margin:12px 0}
+.key{display:inline-block;width:11px;height:11px;margin-right:6px;background:#127c91;border-radius:2px}
+.key.limit{background:#c45122;margin-left:12px}
+.summary{display:grid;grid-template-columns:1fr 1fr;gap:16px}
+.summary p{margin-top:8px}summary{cursor:pointer}details p{margin-top:10px}
+footer{padding:4px 2px 20px}.file{font-size:14px;position:relative}
+.file input{position:absolute;inset:0;opacity:0;width:100%;cursor:pointer}
+.file:focus-within{outline:2px solid #096da0}
+#err{color:#9e2f0c}
+@media(max-width:680px){main{margin:15px auto}.grid,.summary{grid-template-columns:1fr;gap:14px}.metrics{grid-template-columns:1fr 1fr}.metrics div:last-child{grid-column:span 2}input[type=range]{margin:8px 0}.row{align-items:flex-start}select{width:100%;font-size:14px}canvas{height:195px}}
+</style>
+<main>
+<header>
+<small>SYMBIGRAM &nbsp; / &nbsp; RM-559 &nbsp; · &nbsp; S60 5TH EDITION</small>
+<h1>Nokia X6 voice simulator</h1>
+<p>Explore how much of a 20 ms audio block the voice engine might use. The instruction counts come from EKA2L1. The clock speed, cycle cost and available CPU share are assumptions you can change.</p>
+</header>
+<section>
+<div class="row"><label for="scenario">Incoming audio</label>
+<select id="scenario">
+<option value="0">60 ms packets · clean network</option>
+<option value="1">20 ms packets · clean network</option>
+<option value="2">60 ms · noise, 5% loss and late callbacks</option>
+</select>
+<button id="reset">Reset assumptions</button></div>
+<div class="grid">
+<label>CPU clock <output id="mhzOut"></output><input type="range" min="150" max="434" step="1" value="434" id="mhz"></label>
+<label>Cycles per instruction <output id="cpiOut"></output><input type="range" min="1" max="10" step=".1" value="3" id="cpi"></label>
+<label>CPU available for voice <output id="shareOut"></output><input type="range" min="10" max="100" step="5" value="60" id="share"></label>
+</div>
+<p class="muted">The default scenario reserves 40% of the CPU for Symbian, the interface, drivers and other work. Neither the reservation nor the cycle cost has been measured on a physical X6.</p>
+<div class="grid metrics" aria-live="polite">
+<div><span class="label">Average CPU demand</span><strong class="num" id="load"></strong><p class="muted">Share of one full core</p></div>
+<div><span class="label">95th percentile</span><strong class="num" id="p95"></strong><p class="muted" id="peak"></p></div>
+<div><span class="label">Over budget</span><strong class="num" id="over"></strong><p class="muted" id="limit"></p></div>
+</div>
+</section>
+<section>
+<div class="row"><h2>Estimated processing time</h2><span id="status"></span></div>
+<canvas id="chart" role="img" aria-label="Processing demand for 300 audio callbacks compared with the selected CPU budget"></canvas>
+<p class="muted"><i class="key"></i>Voice processing <i class="key limit"></i>Available time per block</p>
+<p class="muted" style="margin-top:8px">Each bar represents one callback. A spike over budget may be absorbed by buffering. The chart estimates CPU demand per callback, not audible dropouts.</p>
+</section>
+<div class="summary">
+<section><h2>Measured workload</h2><p id="work"></p><p class="muted" id="packets"></p></section>
+<section><h2>Voice engine heap</h2><p id="memory"></p><p class="muted">Additional heap for one endpoint. Excludes Qt, audio devices, connection setup and the rest of the phone’s 128 MB of shared RAM.</p></section>
+</div>
+<details><summary>How to read these estimates</summary>
+<p>The benchmark ran the ARMv5TE build of the media loop with synthetic PCM, Opus, SRTP, jitter buffering and outgoing SRTCP. The peer and network were simulated in memory. Counts exclude the peer, device callbacks, OS libraries, real networking and call setup. The benchmark reserves one register, so the regular build’s instruction mix can differ.</p>
+<p>Each run includes 30 warmup callbacks followed by 300 measured callbacks. CPU time in milliseconds equals instruction slots times cycles per slot divided by the clock in MHz and 1,000. The chart uses the nominal 20 ms budget for each callback, even when the stress case delays one callback in 25 and then catches up.</p>
+<p>Try 2, 3 and 5 cycles per instruction to see sensitivity to stalls and other costs. Only testing on the handset can establish the actual cost, microphone routing, free system memory and battery impact.</p>
+</details>
+<footer class="row"><span id="source" class="muted">Embedded trace · EKA2L1 X6-00 · 29 Dec 2026</span><label class="file">Load a local benchmark<input id="file" type="file" accept=".txt"></label></footer>
+<p id="err" role="alert"></p>
+</main>
+<script id="data" type="text/plain">
+x6-v1 183912
+case 60 0 241552 0 330 110 327 0 3
+902300 571019 579168 869656 574533 587252 748171 576009 582706 848238 577419 579303 861323 482195 475908 838586 579130 580875 824711 470865 474724 744470 471768 472407 847683 568083 470515 837705 468891 478483 844222 567099 577044 849287 485845 491545 836466 577209 578663 848769 568764 474267 843544 572351 571804 851695 569596 566813 817554 473788 576925 849376 580582 579049 845023 473875 474992 841240 579917 580905 869979 593659 482469 901724 577188 580421 875620 470739 470309 741103 474207 467525 739377 566199 566793 736566 473540 475431 735803 571866 574243 850925 577825 473872 789979 570805 703359 1039835 697749 588926 745374 475594 570581 852836 572001 572804 837707 476788 475411 831949 576580 579652 845652 577830 473627 844086 570972 581119 850816 580328 586122 747269 474065 580000 841652 472720 475895 839539 475660 477789 844462 473659 568895 865510 475791 474190 746465 470732 570529 841352 566133 470484 796235 474628 572695 842619 572772 570259 848303 474720 476120 833433 574089 573111 860884 572478 482613 811101 569854 578508 974231 729089 578884 828188 475167 577746 889159 699889 703104 858614 474326 474371 738600 472658 473377 831488 471372 477899 754265 472296 473350 849799 563819 469940 740491 474969 471586 838642 571475 571693 843393 473749 473245 734609 571579 572404 840958 572734 472281 850501 573868 571917 853031 571725 592775 745561 474203 578271 847013 576219 701544 1038827 484538 475519 847456 714143 695073 980273 698654 486890 864528 476709 471507 879439 472496 477276 742295 475414 474744 743751 570430 569852 834858 474117 474708 737648 570965 571837 840230 570309 474667 740802 571540 571845 840429 715117 578723 746202 475468 573496 834263 580562 578504 841615 472768 581630 835931 719385 697292 974775 597407 474711 838219 575775 580467 849577 705779 705312 755058 475251 471104 829943 561702 473360 837378 474056 475504 847291 472029 567202 832157 567813 474431 752386 467132 569474 840629 570931 585041 744870 474343 471887 831212 571162 573147 919089 473594 471453 837266 575219 578554 847921 576995 474481 817374 580088 578811 907744 577585 579471
+case 20 0 241552 0 330 330 327 0 3
+569957 670731 669226 676628 666243 667052 577936 570701 675579 677027 676284 805875 664340 573307 572941 659868 664638 683812 569313 571773 571593 569910 565910 568345 682053 672423 680152 569272 573875 565005 643380 653876 650045 675828 569633 592600 656970 667660 668207 667601 684116 579431 669026 673545 680952 661471 650488 673447 582493 569668 671365 669230 671057 653706 665344 571100 571217 673187 675682 676750 673519 652721 578181 582654 657313 672045 579374 570670 663976 564677 570303 563651 673810 674755 669221 576971 568553 572108 564868 650944 660251 658842 582028 574103 571072 566832 664983 675010 671913 677444 570439 570252 652747 664460 677586 668379 674171 569718 580488 673125 667339 647516 665538 676450 571351 568233 673664 675314 662471 680646 664807 584810 571630 661255 569869 568461 574526 569251 568486 572877 570987 679199 680963 664719 569325 569639 567299 655156 661620 651346 657035 565124 569597 566988 568049 669168 667361 668853 670810 572462 570930 673187 667155 674921 669202 661506 572744 680282 665399 663769 669594 677579 677317 571764 573270 672955 668358 667771 679709 665835 573034 679422 576774 568590 567648 570215 576657 576695 572742 570082 672688 672296 668486 672766 579746 569443 567235 655844 650633 655543 679250 568830 570416 566820 669801 670681 673620 667929 575187 572176 668153 669419 669295 669210 660722 568974 572274 662331 667674 672468 671011 680497 570531 571820 674374 667506 663801 682619 677181 579895 570171 568270 568086 570073 569871 577971 576401 577227 660596 675464 668992 671128 661607 574870 658726 569553 645732 650933 668782 679710 567514 568337 568902 666985 663891 663993 679934 570188 578640 680480 672435 673808 679670 655026 575715 567685 665713 672484 666157 678845 681973 579629 572944 648873 670257 668584 678463 660205 568679 569149 565654 565155 572644 573023 575711 581850 571046 679655 665484 662982 657763 671725 573797 569054 654817 673032 659819 666140 684625 571780 572404 564723 657315 677356 666621 690373 578357 575417 660117 685220 659175 675863 655847 574164 575015 672058 674785 671554 676728 680886
+case 60 1 241552 0 330 105 327 5 3
+826646 569501 582861 1104179 575561 565859 863417 577780 831049 586719 559663 574726 847455 573973 579965 845870 559869 562406 836069 568966 562515 838776 577199 571224 835870 562467 572852 838893 560236 572342 818633 571215 559325 844482 558440 592494 836291 557263 581569 861016 558670 560965 843345 582013 561644 858992 579366 584208 837003 568199 560010 840662 574897 574525 835376 576199 567069 840370 563541 567505 819628 585299 573849 1106708 576884 561631 857067 578048 543097 833465 559329 570040 857721 582727 580072 859921 569755 574109 833196 557869 580347 833081 563313 815066 582207 559904 572816 830653 568134 575977 848002 559103 575375 844672 576511 588384 831501 587884 575890 855874 576411 581474 858429 557852 563855 858902 556677 564022 844994 557104 579376 833235 554534 560660 840078 568646 572591 835260 590558 562341 832816 570360 559128 1102091 571982 572744 820368 558913 561661 852792 540617 588210 857404 580994 572888 841104 559517 579607 865827 569551 558843 838703 558855 560913 838304 578259 556958 855947 585225 569756 846870 561738 579140 847151 572922 568942 832125 560791 827201 580008 561796 558797 858701 571574 567280 840664 558345 582925 845750 572784 580330 854395 580156 542973 849607 572386 558583 851170 559806 579025 827232 583671 555566 1100813 558689 580645 845491 578478 541240 869435 562271 558652 832476 578170 566797 835103 564392 572577 847145 571550 557002 856029 577080 576316 868037 573352 581831 865798 575379 570533 831085 568817 580178 842517 565890 573781 842944 578694 563123 833003 541788 559214 852089 581573 543304 857112 568337 581315 860232 568382 567985 819600 578916 825525 579799 581456 560140 844181 588321 540298 833556 560307 582247 1089305 569130 582485 843496 576364 558439 822989 560988 560360 839285 581173 558778 816908 575397 558854 839705 564840 567980 839795 558788 581954 841466 568482 563091 858645 563307 579298 851193 557632 561874 827020 571130 572946 834125 561330 582381 835680 563777 574576 856525 582001 558621 850695 557104 573833 852504 575502 542210 853671 586758 576787 864976 557992 576670 853439 561519 574338
+result 0
+</script>
+<script>
+'use strict';
+const el = id => document.getElementById(id);
+function parseTrace(text) {
+  const lines = text.trim().split(/\r?\n/);
+  if (lines.length !== 8 || !/^x6-v1 \d+$/.test(lines[0]) || lines[7] !== 'result 0')
+    throw Error('Select a complete, successful sg-x6-voice-profile.txt file.');
+  return [0,1,2].map(i => {
+    const row = lines[1+2*i].split(' ');
+    const [ms, stress, heap, drift, sent, received, heard, plc, reports] = row.slice(1).map(Number);
+    const counts = lines[2+2*i].trim().split(/\s+/).map(Number);
+    if (row[0] !== 'case' || row.length !== 10 || !row.slice(1).every(v=>/^-?\d+$/.test(v))
+        || ms !== [60,20,60][i] || stress !== +(i===2) || heap <= 0 || !reports
+        || counts.length !== 300 || counts.some(v=>!Number.isInteger(v) || v<1000 || v>50000000))
+      throw Error('The benchmark format or instruction counts are invalid.');
+    return {heap, drift, sent, received, heard, plc, counts};
+  });
+}
+function estimate(counts,mhz,cpi,share) {
+  const times = counts.map(c=>c*cpi/(mhz*1000));
+  const sorted = [...times].sort((a,b)=>a-b);
+  const mean = times.reduce((a,b)=>a+b,0)/times.length;
+  const budget = 20*share/100;
+  return {times, budget, load:mean*5, p95:sorted[Math.ceil(.95*times.length)-1],
+          peak:sorted[sorted.length-1], over:times.filter(t=>t>budget).length};
+}
+let cases = parseTrace(el('data').textContent);
+function plot({times,budget,peak}) {
+  const canvas = el('chart'), w = canvas.clientWidth, h = canvas.clientHeight;
+  const scale = window.devicePixelRatio || 1;
+  canvas.width = w*scale; canvas.height = h*scale;
+  const ctx=canvas.getContext('2d');
+  ctx.scale(scale,scale);
+  const top = Math.max(20,Math.ceil(peak/8)*8), left=49, width=w-left-12, height=h-36;
+  const y=ms=>12+height*(1-ms/top);
+  ctx.font='12px system-ui'; ctx.fillStyle='#496075'; ctx.textAlign='right';
+  for(let i=0;i<=4;i++){
+    const ms=top*i/4;
+    ctx.fillText(ms+' ms',left-8,y(ms)+4);
+    ctx.strokeStyle='#dce6eb';ctx.beginPath();ctx.moveTo(left,y(ms));ctx.lineTo(w-12,y(ms));ctx.stroke();
+  }
+  const dx=width/times.length;
+  times.forEach((v,i)=>{
+    ctx.fillStyle=v>budget?'#c45122':'#127c91';
+    ctx.fillRect(left+i*dx,y(v),Math.max(1,dx*.88),y(0)-y(v));
+  });
+  ctx.strokeStyle='#bc461a';ctx.lineWidth=2;ctx.beginPath();ctx.moveTo(left,y(budget));ctx.lineTo(w-12,y(budget));ctx.stroke();
+  ctx.fillStyle='#496075';ctx.textAlign='center';
+  for(let t=0;t<=6;t++)ctx.fillText(t+' s',left+width*t/6,h-4);
+}
+function update() {
+  const sample=cases[+el('scenario').value];
+  const mhz=+el('mhz').value,cpi=+el('cpi').value,share=+el('share').value;
+  const result=estimate(sample.counts,mhz,cpi,share);
+  const text=(id,value)=>{el(id).textContent=value;};
+  text('mhzOut',mhz+' MHz');text('cpiOut',cpi.toFixed(1));text('shareOut',share+'%');
+  text('load',result.load.toFixed(1)+'%');text('p95',result.p95.toFixed(2)+' ms');
+  text('peak','Peak '+result.peak.toFixed(2)+' ms');
+  text('over',result.over+' / '+sample.counts.length);
+  text('limit','Budget of '+result.budget.toFixed(1)+' ms per block');
+  text('status',!result.over?'Within budget':result.load>share?'Average exceeds budget':'Some spikes exceed budget');
+  el('status').classList.toggle('warn',result.over>0);
+  text('work',Math.round(sample.counts.reduce((a,b)=>a+b)/sample.counts.length).toLocaleString('en-US')+' ARM instruction slots per callback on average.');
+  text('packets','Including warmup, '+sample.sent+' packets sent, '+sample.received+' received and '+sample.plc+' concealed. '+sample.heard+' speaker blocks contained a signal.');
+  text('memory',(sample.heap/1024).toFixed(1)+' KiB allocated. Net change over 6.6 seconds was '+sample.drift+' bytes.');
+  plot(result);
+}
+for(const id of ['scenario','mhz','cpi','share'])el(id).addEventListener('input',update);
+el('reset').onclick=()=>{for(const id of ['mhz','cpi','share'])el(id).value=el(id).defaultValue;update();};
+el('file').onchange=async event=>{
+  const file=event.target.files[0]; if(!file)return;
+  try {
+    if(file.size>50000)throw Error('The selected file is too large for this benchmark.');
+    cases=parseTrace(await file.text());
+    el('source').textContent='Local trace · '+file.name;el('err').textContent='';update();
+  } catch(e) {el('err').textContent=e.message;}
+};
+window.addEventListener('resize',update);
+update();
+</script>
+</html>

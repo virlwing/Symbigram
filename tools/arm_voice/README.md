@@ -112,3 +112,63 @@ Rebuild, install on the emulator and run once. Check C:/sgptest.txt for
 PASS, then reinstall the normal build. This exercises native TCP, password
 authentication, wildcard relay resolution, SOCKS5 UDP framing, fragment
 rejection, and shutdown without direct fallback. It never calls a contact.
+
+## X6 voice performance simulation
+
+Open [x6_simulator.html](x6_simulator.html) in a browser. It works offline and
+includes two-way audio measurements from the X6-00 RM-559 emulator on 29 Dec
+2026, using the media engine from commit 11fd6f7. The trace contains integer
+counts only. Repeating the three scenarios gave byte-identical trace files.
+
+Each scenario uses 30 warmup calls to the media loop followed by 300 measured
+calls at a nominal 20 ms cadence. Both ends use generated PCM and local test
+keys. The endpoint sends 20 ms Opus packets. The simulated peer sends 60 or
+20 ms packets. The stress case uses noise, drops every twentieth incoming
+packet and delays one callback in 25 by a block before catching up. Packet
+totals and heap growth include warmup. Timing statistics exclude it.
+
+| Input | Mean ARM slots | 95th percentile | Maximum |
+| --- | ---: | ---: | ---: |
+| 60 ms | 638,421 | 864,528 | 1,039,835 |
+| 20 ms | 629,828 | 680,282 | 805,875 |
+| 60 ms with loss and delays | 664,880 | 858,902 | 1,106,708 |
+
+The benchmark reserves R9 in the ARMv5TE C sources and adds a flag-preserving
+counter increment per straight-line block. Predicated instructions count as
+slots even when their condition is false. Counter increments and any extra
+branches around literal pools are excluded. Reserving a register can change
+code generation. The measured region is one call_media_tick, including the
+codec, jitter buffer, SRTP and outgoing SRTCP. The synthetic peer runs outside
+that region. System imports, compiler runtime helpers, C++ callbacks, audio
+drivers, physical networking, relays, Qt and call setup are outside the count.
+
+At 434 MHz, each 20 ms interval has 8,680,000 cycles. The simulator multiplies
+the measured slots by the selected cycles per instruction to estimate demand.
+The selected CPU share limits the time available in each interval. Both are
+sensitivity inputs. A slow callback can consume buffered audio slack, so
+counting callbacks above budget cannot predict the number of audible gaps.
+
+The 241,552-byte endpoint heap delta includes the full call_media structure
+and its fixed arena. It excludes the generated peer, real audio device rings,
+stack, executable, shared libraries and connection setup. The second sample
+checks net growth over 6.6 simulated seconds. Neither sample is a peak or a
+long-duration leak test.
+
+### Repeating the measurement
+
+1. Keep the regular signed SIS available for restoration. The diagnostic
+   package uses the same UID and temporarily replaces the installed app.
+   Use the test emulator with no active call.
+2. On the configured build Mac run `python3 tools/arm_voice/profile_x6.py`.
+   Install the printed SIS on the emulated X6 and start Symbigram. The test
+   runs without signing in, using a microphone or contacting a network, then
+   exits to the launcher. Keep the diagnostic SIS local.
+3. Choose **Load a local benchmark** in the HTML simulator and select
+   `~/Library/Application Support/EKA2L1/data/drives/c/sg-x6-voice-profile.txt`.
+   The simulator accepts complete successful runs only. A nonzero result
+   identifies the failed check by line number in x6_workload.cpp.
+4. Reinstall the original regular SIS. Keep generated binaries and credentials
+   out of Git.
+
+Run `node tools/arm_voice/test_x6_simulator.js` to verify the embedded data,
+CPU arithmetic, scenario selection, reset behavior and incomplete trace handling.
