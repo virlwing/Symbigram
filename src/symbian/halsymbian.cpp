@@ -27,6 +27,8 @@
 #include <QHostAddress>
 #include <mbedtls/platform_time.h>
 #include <mbedtls/platform_util.h>
+#include "s60capture.h"
+#include "voiceinput.h"
 #include <mdaaudioinputstream.h>
 #include <mdaaudiooutputstream.h>
 #include <mda/common/audio.h>
@@ -84,6 +86,9 @@ struct hal_audio : public MMdaAudioInputStreamCallback,
     hal_u8 spk_storage[HalAudioMaxFrameBytes];
     TPtr8 mic_buf;
     TPtr8 spk_buf;
+    S60Capture capture;
+    hal_u32 mic_wait, partial;
+    bool muted, discard_next;
     bool started;
     bool mic_ready;
     bool spk_ready;
@@ -94,7 +99,8 @@ struct hal_audio : public MMdaAudioInputStreamCallback,
         : rate(0), frame_samples(0), frame_bytes(0), mic_cap(0), spk_cap(0),
           mic_ring(0), spk_ring(0), mic_head(0), mic_count(0), spk_head(0),
           spk_count(0), mic(0), spk(0), mic_buf(mic_storage, 0, 0),
-          spk_buf(spk_storage, 0, 0), started(false), mic_ready(false),
+          spk_buf(spk_storage, 0, 0), mic_wait(0), partial(0),
+          muted(false), discard_next(false), started(false), mic_ready(false),
           spk_ready(false), mic_pending(false), spk_pending(false)
     {
     }
@@ -109,23 +115,55 @@ struct hal_audio : public MMdaAudioInputStreamCallback,
     {
         TInt err = KErrNone;
         if (!started || mic == 0 || !mic_ready || mic_pending) return;
+        mic_wait = hal_now_ms();
         mic_buf.SetLength(0);
         TRAP(err, mic->ReadL(mic_buf));
         if (err == KErrNone) mic_pending = true;
         else mic_ready = false;
     }
 
+    static void captured(void *ctx, const TDesC8 &data)
+    {
+        static_cast<hal_audio *>(ctx)->pushMic(data);
+    }
+
     void pushMic(const TDesC8 &data)
     {
-        hal_u32 slot;
-        if (data.Length() < TInt(frame_bytes)) return;
-        if (mic_count == mic_cap) {
-            mic_head = (mic_head + 1u) % mic_cap;   // drop the oldest frame
-            mic_count--;
+        if (!started || muted) return;
+        if (discard_next) { discard_next = false; return; }
+        // DevSound on the X6 returns 4096-byte blocks. Retain the tail
+        // across callbacks and expose only complete 20 ms PCM frames.
+        hal_u32 left = hal_u32(data.Length());
+        const TUint8 *src = data.Ptr();
+        while (left) {
+            if (mic_count == mic_cap) {
+                mic_head = (mic_head + 1u) % mic_cap;
+                --mic_count;
+            }
+            const hal_u32 slot = (mic_head + mic_count) % mic_cap;
+            hal_u8 *dest = reinterpret_cast<hal_u8 *>(mic_ring + slot * frame_samples);
+            const hal_u32 n = qMin(left, frame_bytes - partial);
+            memcpy(dest + partial, src, n);
+            partial += n;
+            src += n;
+            left -= n;
+            if (partial == frame_bytes) { ++mic_count; partial = 0; }
         }
-        slot = (mic_head + mic_count) % mic_cap;
-        memcpy(mic_ring + slot * frame_samples, data.Ptr(), frame_bytes);
-        mic_count++;
+    }
+
+    void checkInput()
+    {
+        // EKA2L1 can start MDA capture but never complete ReadL (missing
+        // dispatcher 0x54). Only switch on a stalled, successfully opened
+        // stream. Permission and device errors are not retried.
+        if (!mic || !mic_pending || hal_now_ms() - mic_wait < 650u) return;
+        CMdaAudioInputStream *stalled = mic;
+        mic = 0;
+        mic_ready = mic_pending = false;
+        stalled->Stop();
+        delete stalled;
+        partial = mic_count = mic_head = 0;
+        capture.open(TInt(rate), this, captured);
     }
 
     void pumpSpk()
@@ -681,6 +719,8 @@ void hal_audio_stop(hal_audio *audio)
 {
     if (audio == 0) return;
     audio->started = false;
+    audio->capture.close();
+    audio->partial = 0;
     if (audio->mic != 0) {
         audio->mic->Stop();
         delete audio->mic;
@@ -708,10 +748,20 @@ void hal_audio_close(hal_audio *audio)
     delete audio;
 }
 
+void s60_mic_mute(hal_audio *audio, bool muted)
+{
+    if (!audio || audio->muted == muted) return;
+    audio->muted = muted;
+    audio->partial = audio->mic_count = audio->mic_head = 0;
+    audio->discard_next = !muted; // the current device block may span unmute
+}
+
 int hal_audio_mic_read(hal_audio *audio, hal_s16 *frame)
 {
     if (audio == 0 || audio->mic_ring == 0 || frame == 0) return HAL_ERR_INVAL;
-    if (!audio->started || audio->mic_count == 0) return HAL_ERR_AGAIN;
+    if (!audio->started || audio->muted) return HAL_ERR_AGAIN;
+    audio->checkInput();
+    if (!audio->mic_count) return HAL_ERR_AGAIN;
     memcpy(frame, audio->mic_ring + audio->mic_head * audio->frame_samples,
            audio->frame_bytes);
     audio->mic_head = (audio->mic_head + 1u) % audio->mic_cap;

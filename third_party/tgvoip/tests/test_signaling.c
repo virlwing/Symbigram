@@ -145,6 +145,21 @@ int main(int argc, char **argv)
           && strcmp(m.u.negotiate.contents[1].payloads[0].feedback[4].subtype, "pli") == 0,
           "video nack/pli");
 
+    CHECK(call_signal_build_audio_answer("47", 3333u, 109, buf, sizeof(buf), &out_len) == HAL_OK
+          && parse_ok(buf, &m) && m.u.negotiate.content_count == 1
+          && !strcmp(m.u.negotiate.exchange_id, "47")
+          && m.u.negotiate.contents[0].ssrc == 3333u
+          && m.u.negotiate.contents[0].payloads[0].id == 109, "echo peer audio IDs");
+    CHECK(call_signal_build_audio_answer("47", 3333u, 128, buf, sizeof(buf), &out_len)
+          == HAL_ERR_INVAL, "invalid dynamic payload");
+    CHECK(parse_ok("{\"@type\":\"NegotiateChannels\",\"exchangeId\":\"47\",\"contents\":["
+                   "{\"type\":\"audio\",\"ssrc\":\"3333\",\"payloadTypes\":["
+                   "{\"id\":0,\"name\":\"PCMU\",\"clockrate\":8000},"
+                   "{\"id\":8,\"name\":\"PCMA\",\"clockrate\":8000},"
+                   "{\"id\":109,\"name\":\"OPUS\",\"clockrate\":48000,\"channels\":2}]}]}", &m)
+          && call_signal_is_opus(&m.u.negotiate.contents[0].payloads[0]),
+          "retain Opus beyond first two codecs");
+
     /* The reference JSON itself must decode to the same values. */
     CHECK(parse_ok(expected_initial, &m2) && m2.u.initial.fingerprint_count == 1,
           "decode fixture InitialSetup");

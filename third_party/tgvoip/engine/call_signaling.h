@@ -129,6 +129,11 @@ int call_signal_build_negotiate(const char *exchange_id,
                                 hal_u32 audio_ssrc, hal_u32 video_ssrc,
                                 char *out, hal_size cap, hal_size *out_len);
 
+/* Answer the peer's audio channel using its stream and payload identifiers. */
+int call_signal_build_audio_answer(const char *exchange_id, hal_u32 ssrc, int pt,
+                                   char *out, hal_size cap, hal_size *out_len);
+int call_signal_is_opus(const call_signal_payload_type *pt);
+
 /*
  * Decode one control message.  Returns HAL_OK for supported and correctly
  * formed messages.  A valid JSON message with an unknown @type sets

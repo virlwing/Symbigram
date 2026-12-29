@@ -7,6 +7,7 @@ typedef struct rx_context {
     call_controller *ctrl;
     int got_initial;
     int got_negotiate;
+    int got_answer;
     int got_media;
     char remote_exchange[24];
 } rx_context;
@@ -72,14 +73,18 @@ static int send_initial_setup(call_controller *c)
     return rc;
 }
 
-static int send_negotiate(call_controller *c, const char *exchange_id)
+static int send_negotiate(call_controller *c, const char *answer_to)
 {
     char json[2048];
     hal_size len;
     int rc;
 
-    rc = call_signal_build_negotiate(exchange_id, c->audio_ssrc, c->video_ssrc,
-                                     json, sizeof(json), &len);
+    if (answer_to)
+        rc = call_signal_build_audio_answer(answer_to, c->peer_audio_ssrc,
+                                             c->peer_audio_pt, json, sizeof(json), &len);
+    else
+        rc = call_signal_build_negotiate(c->exchange_id, c->audio_ssrc, c->video_ssrc,
+                                         json, sizeof(json), &len);
     if (rc != HAL_OK) return rc;
     return send_json(c, json, len);
 }
@@ -132,17 +137,35 @@ static void on_json(void *user, const hal_u8 *payload, hal_size len)
         ctx->got_media = 1;
         break;
     case CALL_SIGNAL_KIND_NEGOTIATE_CHANNELS:
-        if (!ctx->got_negotiate) {
-            strcpy(ctx->remote_exchange, msg.u.negotiate.exchange_id);
-            for (i = 0; i < msg.u.negotiate.content_count; i++) {
-                const call_signal_content *content = &msg.u.negotiate.contents[i];
-                if (content->ssrc == 0u) continue;
-                if (strcmp(content->type, "audio") == 0 && c->peer_audio_ssrc == 0u)
+        /* A tgcalls answer echoes our SSRC. The peer advertises its own
+         * stream in a separate exchange, sometimes after media starts. */
+        for (i = 0; i < msg.u.negotiate.content_count; i++) {
+            const call_signal_content *content = &msg.u.negotiate.contents[i];
+            int answer = c->offer_sent && !strcmp(msg.u.negotiate.exchange_id, c->exchange_id);
+            int j;
+            if (!content->ssrc) continue;
+            if (!strcmp(content->type, "video") && !answer && !c->peer_video_ssrc)
+                c->peer_video_ssrc = content->ssrc;
+            if (strcmp(content->type, "audio")) continue;
+            for (j = 0; j < content->payload_count; j++) {
+                const call_signal_payload_type *pt = &content->payloads[j];
+                if (!call_signal_is_opus(pt)) continue;
+                if (answer) ctx->got_answer = 1;
+                if (content->ssrc == c->audio_ssrc || content->ssrc == c->video_ssrc
+                    || content->ssrc == c->video_ssrc + 1u) continue;
+                /* Also accept legacy peers that put their own SSRC in the
+                 * answer. Never replace an established inbound stream. */
+                if (c->peer_audio_ssrc && c->peer_audio_ssrc != content->ssrc) continue;
+                if (!c->peer_audio_ssrc || !answer) {
                     c->peer_audio_ssrc = content->ssrc;
-                else if (strcmp(content->type, "video") == 0 && c->peer_video_ssrc == 0u)
-                    c->peer_video_ssrc = content->ssrc;
+                    c->peer_audio_pt = pt->id;
+                }
+                if (!answer) {
+                    strcpy(ctx->remote_exchange, msg.u.negotiate.exchange_id);
+                    ctx->got_negotiate = 1;
+                }
+                break;
             }
-            ctx->got_negotiate = 1;
         }
         break;
     default:
@@ -207,20 +230,21 @@ int call_controller_add_candidate(call_controller *c, const char *sdp)
 
 int call_controller_set_media_ready(call_controller *c)
 {
-    const char *exchange;
-    int answer;
     int rc;
 
     if (c == NULL || !c->ready) return HAL_ERR_INVAL;
     if (c->offer_sent) return HAL_OK;
     if (!c->remote_setup_known) return HAL_ERR_INVAL;
 
-    answer = c->have_pending_remote_offer ? 1 : 0;
-    exchange = answer ? c->pending_exchange_id : c->exchange_id;
-    rc = send_negotiate(c, exchange);
+    if (c->have_pending_remote_offer) {
+        rc = send_negotiate(c, c->pending_exchange_id);
+        if (rc != HAL_OK) return rc;
+    }
+    rc = send_negotiate(c, NULL);
     if (rc != HAL_OK) return rc;
     c->offer_sent = 1;
-    if (answer) {
+    if (c->have_pending_remote_offer) {
+        c->have_pending_remote_offer = 0;
         c->negotiated = 1;
         if (c->event != NULL) c->event(c->user, CALL_CONTROLLER_EVENT_NEGOTIATED, NULL);
     }
@@ -249,19 +273,19 @@ int call_controller_handle_packet(call_controller *c, const void *packet,
     if (ctx.got_media && c->event != NULL)
         c->event(c->user, CALL_CONTROLLER_EVENT_REMOTE_MEDIA_STATE, &c->remote_media);
 
-    if (ctx.got_negotiate && !c->negotiated) {
+    if (ctx.got_negotiate) {
         if (!c->offer_sent) {
             strcpy(c->pending_exchange_id, ctx.remote_exchange);
             c->have_pending_remote_offer = 1;
         } else {
-            if (strcmp(ctx.remote_exchange, c->exchange_id) != 0) {
-                rc = send_negotiate(c, ctx.remote_exchange);
-                if (rc != HAL_OK) return rc;
-            }
-            c->negotiated = 1;
-            if (c->event != NULL)
-                c->event(c->user, CALL_CONTROLLER_EVENT_NEGOTIATED, NULL);
+            rc = send_negotiate(c, ctx.remote_exchange);
+            if (rc != HAL_OK) return rc;
         }
+    }
+    if (c->offer_sent && !c->negotiated && (ctx.got_answer || ctx.got_negotiate)) {
+        c->negotiated = 1;
+        if (c->event != NULL)
+            c->event(c->user, CALL_CONTROLLER_EVENT_NEGOTIATED, NULL);
     }
     return send_pending_acks(c);
 }

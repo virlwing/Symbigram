@@ -57,7 +57,7 @@ public:
 
     bool isActive() const { return m_active; }
     bool mediaActive() const;
-    void setMuted(bool muted) { m_muted = muted; }
+    void setMuted(bool muted);
     bool isMuted() const { return m_muted; }
     QString statusText() const;
     QString summary() const;
@@ -89,6 +89,7 @@ private:
     bool m_muted;
     bool m_failed;
     int m_error;
+    unsigned m_micFrames, m_micSignal, m_spkSignal;
     QString m_failureSummary;
 };
 

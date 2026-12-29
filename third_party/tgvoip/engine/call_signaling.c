@@ -507,6 +507,14 @@ static int parse_payload_type(js_doc *d, int object, call_signal_payload_type *p
     return HAL_OK;
 }
 
+int call_signal_is_opus(const call_signal_payload_type *pt)
+{
+    return pt && pt->id >= 96 && pt->id <= 127 && pt->clockrate == 48000
+        && (pt->channels == 1 || pt->channels == 2)
+        && (!strcmp(pt->name, "opus") || !strcmp(pt->name, "Opus")
+            || !strcmp(pt->name, "OPUS"));
+}
+
 static int parse_negotiate(js_doc *d, int root, call_signal_negotiate_channels *msg)
 {
     int v;
@@ -546,15 +554,24 @@ static int parse_negotiate(js_doc *d, int root, call_signal_negotiate_channels *
         }
 
         ptv = js_value(d, object, "payloadTypes");
-        if (!tok_is(d, ptv, JSMN_ARRAY) || d->tokens[ptv].size <= 0
-            || (hal_size)d->tokens[ptv].size > CALL_SIGNAL_MAX_PAYLOAD_TYPES)
+        if (!tok_is(d, ptv, JSMN_ARRAY) || d->tokens[ptv].size <= 0)
             return HAL_ERR_INVAL;
         for (k = ptv + 1; k < d->count; k++) {
             int pt_object;
             if (d->tokens[k].parent != ptv) continue;
             pt_object = k;
             if (!tok_is(d, pt_object, JSMN_OBJECT)) return HAL_ERR_INVAL;
-            if (pcount >= (int)CALL_SIGNAL_MAX_PAYLOAD_TYPES) return HAL_ERR_INVAL;
+            /* Desktop may list other codecs first. Keep storage bounded
+             * while still validating entries beyond the two saved slots. */
+            if (pcount >= (int)CALL_SIGNAL_MAX_PAYLOAD_TYPES) {
+                call_signal_payload_type extra;
+                memset(&extra, 0, sizeof(extra));
+                if (parse_payload_type(d, pt_object, &extra) != HAL_OK)
+                    return HAL_ERR_INVAL;
+                if (call_signal_is_opus(&extra) && !call_signal_is_opus(&c->payloads[0]))
+                    c->payloads[0] = extra;
+                continue;
+            }
             if (parse_payload_type(d, pt_object, &c->payloads[pcount]) != HAL_OK)
                 return HAL_ERR_INVAL;
             pcount++;
@@ -730,13 +747,13 @@ static void jw_rtp_extensions(js_writer *w)
                "{\"id\":3,\"uri\":\"http://www.ietf.org/id/draft-holmer-rmcat-transport-wide-cc-extensions-01\"}]");
 }
 
-int call_signal_build_negotiate(const char *exchange_id,
+static int build_channels(const char *exchange_id, int pt,
                                 hal_u32 audio_ssrc, hal_u32 video_ssrc,
                                 char *out, hal_size cap, hal_size *out_len)
 {
     js_writer w;
 
-    if (!nonempty_fits(exchange_id, 23u) || audio_ssrc == 0u || video_ssrc == 0u
+    if (!nonempty_fits(exchange_id, 23u) || audio_ssrc == 0u || pt < 96 || pt > 127
         || video_ssrc == 4294967295u)
         return HAL_ERR_INVAL;
     jw_init(&w, out, cap);
@@ -744,12 +761,18 @@ int call_signal_build_negotiate(const char *exchange_id,
     jw_str(&w, exchange_id);
     jw_lit(&w, ",\"contents\":[{\"type\":\"audio\",\"ssrc\":\"");
     jw_u32(&w, audio_ssrc);
-    jw_lit(&w, "\",\"payloadTypes\":[{\"id\":111,\"name\":\"opus\",\"clockrate\":48000,"
+    jw_lit(&w, "\",\"payloadTypes\":[{\"id\":");
+    jw_u32(&w, (hal_u32)pt);
+    jw_lit(&w, ",\"name\":\"opus\",\"clockrate\":48000,"
                "\"channels\":2,\"feedbackTypes\":[");
     jw_feedback(&w, "transport-cc", "");
     jw_lit(&w, "],\"parameters\":{\"minptime\":\"10\",\"useinbandfec\":\"1\"}}],"
                "\"rtpExtensions\":");
     jw_rtp_extensions(&w);
+    if (!video_ssrc) {
+        jw_lit(&w, "}]}");
+        return jw_done(&w, out_len);
+    }
     jw_lit(&w, "},{\"type\":\"video\",\"ssrc\":\"");
     jw_u32(&w, video_ssrc);
     jw_lit(&w, "\",\"ssrcGroups\":[{\"semantics\":\"FID\",\"ssrcs\":[\"");
@@ -771,4 +794,18 @@ int call_signal_build_negotiate(const char *exchange_id,
     jw_rtp_extensions(&w);
     jw_lit(&w, "}]}");
     return jw_done(&w, out_len);
+}
+
+int call_signal_build_negotiate(const char *exchange_id,
+                                hal_u32 audio_ssrc, hal_u32 video_ssrc,
+                                char *out, hal_size cap, hal_size *out_len)
+{
+    if (!video_ssrc) return HAL_ERR_INVAL;
+    return build_channels(exchange_id, 111, audio_ssrc, video_ssrc, out, cap, out_len);
+}
+
+int call_signal_build_audio_answer(const char *exchange_id, hal_u32 ssrc, int pt,
+                                   char *out, hal_size cap, hal_size *out_len)
+{
+    return build_channels(exchange_id, pt, ssrc, 0u, out, cap, out_len);
 }

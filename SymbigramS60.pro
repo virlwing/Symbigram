@@ -24,6 +24,8 @@ SOURCES -= $$PWD/src/core/callsignaling.cpp
 SOURCES += src/core/callsignaling_s60.cpp
 
 HEADERS += \
+    src/symbian/s60capture.h \
+    src/symbian/voiceinput.h \
     src/s60/s60ui.h \
     src/app/appcontroller.h \
     src/app/chatsmodel.h \

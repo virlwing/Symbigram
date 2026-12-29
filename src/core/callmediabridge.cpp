@@ -1,6 +1,7 @@
 // Symbigram S60 - Qt/Symbian wrapper around the C89 call_media session.
 // Copyright (C) 2026 - GPL-3.0-or-later, see LICENSE.
 #include "callmediabridge.h"
+#include "../symbian/voiceinput.h"
 
 #include <QTimer>
 #include <new>
@@ -8,7 +9,8 @@
 
 CallMediaBridge::CallMediaBridge(CallMediaSignalingSink *sink, QObject *parent)
     : QObject(parent), m_sink(sink), m_media(0), m_udp(0), m_proxy(0), m_audio(0),
-      m_timer(0), m_active(false), m_muted(false), m_failed(false), m_error(HAL_OK)
+      m_timer(0), m_active(false), m_muted(false), m_failed(false), m_error(HAL_OK),
+      m_micFrames(0), m_micSignal(0), m_spkSignal(0)
 {
 }
 
@@ -61,6 +63,8 @@ bool CallMediaBridge::start(const QByteArray &key, bool isCaller,
         stop();
         return false;
     }
+    m_micFrames = m_micSignal = m_spkSignal = 0;
+    s60_mic_mute(m_audio, m_muted);
     if (hal_audio_start(m_audio) != HAL_OK) {
         stop();
         return false;
@@ -232,9 +236,17 @@ QString CallMediaBridge::summary() const
                     .arg(t.permitted).arg(t.ice.check_count).arg(t.ice.successes);
         }
     }
-    if (m_media->media_started)
+    if (m_media->media_started) {
         result += tr("\nAudio packets sent %1, received %2")
                 .arg(m_media->frames_sent).arg(m_media->rtp_received);
+        result += tr("\nMic signal %1/%2, speaker %3/%4")
+                .arg(m_micSignal).arg(m_micFrames).arg(m_spkSignal).arg(m_media->frames_played);
+        if (!m_media->ctrl.peer_audio_ssrc) result += tr("\nWaiting for peer audio offer");
+        if (m_media->rtp_other_stream || m_media->rtp_drops)
+            result += tr("\nOther stream %1, codec %2, drops %3")
+                    .arg(m_media->rtp_other_stream).arg(m_media->rtp_other_payload)
+                    .arg(m_media->rtp_drops - m_media->rtp_other_payload);
+    }
     if (m_error != HAL_OK) result += tr("\nMedia error %1").arg(m_error);
     return result;
 }
@@ -291,6 +303,19 @@ int CallMediaBridge::udpRecv(void *ctx, hal_addr *from, void *buf, hal_size cap,
     return hal_udp_recv(self->m_udp, from, buf, cap, len);
 }
 
+void CallMediaBridge::setMuted(bool muted)
+{
+    s60_mic_mute(m_audio, muted);
+    m_muted = muted;
+}
+
+static bool hasSignal(const hal_s16 *frame)
+{
+    for (unsigned i = 0; i < CALL_MEDIA_FRAME_SAMPLES; ++i)
+        if (frame[i] > 8 || frame[i] < -8) return true;
+    return false;
+}
+
 int CallMediaBridge::micRead(void *ctx, hal_s16 *frame)
 {
     CallMediaBridge *self = static_cast<CallMediaBridge *>(ctx);
@@ -301,14 +326,21 @@ int CallMediaBridge::micRead(void *ctx, hal_s16 *frame)
         memset(frame, 0, CALL_MEDIA_FRAME_SAMPLES * sizeof(hal_s16));
         return HAL_OK;
     }
-    return hal_audio_mic_read(self->m_audio, frame);
+    const int rc = hal_audio_mic_read(self->m_audio, frame);
+    if (rc == HAL_OK) {
+        ++self->m_micFrames;
+        if (hasSignal(frame)) ++self->m_micSignal;
+    }
+    return rc;
 }
 
 int CallMediaBridge::spkWrite(void *ctx, const hal_s16 *frame)
 {
     CallMediaBridge *self = static_cast<CallMediaBridge *>(ctx);
     if (self == 0 || self->m_audio == 0) return HAL_ERR_AGAIN;
-    return hal_audio_spk_write(self->m_audio, frame);
+    const int rc = hal_audio_spk_write(self->m_audio, frame);
+    if (rc == HAL_OK && hasSignal(frame)) ++self->m_spkSignal;
+    return rc;
 }
 
 hal_u32 CallMediaBridge::nowMs(void *ctx)

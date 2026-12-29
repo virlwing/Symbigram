@@ -73,6 +73,7 @@ typedef struct call_controller {
     hal_u32 audio_ssrc;
     hal_u32 video_ssrc;
     hal_u32 peer_audio_ssrc;
+    int peer_audio_pt;
     hal_u32 peer_video_ssrc;
 
     char exchange_id[24];
@@ -104,8 +105,8 @@ int call_controller_start(call_controller *c);
 /* Emit a Candidates message containing one local SDP candidate line. */
 int call_controller_add_candidate(call_controller *c, const char *sdp);
 
-/* Call after DTLS is established.  Emits our NegotiateChannels offer once, or
- * answers a remote offer that arrived first.  No-op if already offered. */
+/* Call after DTLS is established.  Emits our NegotiateChannels offer once and
+ * answers any remote offer that arrived first.  No-op if already offered. */
 int call_controller_set_media_ready(call_controller *c);
 
 /*

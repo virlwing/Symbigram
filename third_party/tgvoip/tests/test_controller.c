@@ -247,11 +247,33 @@ int main(void)
     CHECK(call_controller_set_media_ready(&ep_d.ctrl) == HAL_OK && ep_d.ctrl.negotiated,
           "d answers pending offer when ready");
     CHECK(ep_d.negotiated_events == 1, "d negotiation event after answer");
+    CHECK(ep_d.queue_count == 3, "ack, echoed answer, independent offer");
+    CHECK(call_controller_handle_packet(&ep_c.ctrl, ep_d.packets[0], ep_d.lens[0]) == HAL_OK
+          && call_controller_handle_packet(&ep_c.ctrl, ep_d.packets[1], ep_d.lens[1]) == HAL_OK,
+          "receive ack and answer before peer offer");
+    CHECK(ep_c.ctrl.negotiated && !ep_c.ctrl.peer_audio_ssrc,
+          "echoed local audio SSRC does not bind incoming audio");
+    CHECK(deliver(&ep_c, &ep_d) == HAL_OK, "ack the answer");
+    CHECK(call_controller_handle_packet(&ep_c.ctrl, ep_d.packets[2], ep_d.lens[2]) == HAL_OK,
+          "late peer offer received");
+    ep_d.queue_count = 0;
+    CHECK(ep_c.ctrl.peer_audio_pt == 111 && ep_c.queue_count > 0,
+          "late offer supplies Opus and gets answered");
     CHECK(pump(&ep_c, &ep_d) == HAL_OK, "pending-offer pump");
     CHECK(ep_c.ctrl.negotiated && ep_c.negotiated_events == 1, "c negotiated from d reply");
     CHECK(ep_c.ctrl.peer_audio_ssrc == 4444u && ep_d.ctrl.peer_audio_ssrc == 3333u,
           "second pair peer SSRCs");
     CHECK(!ep_c.overflow && !ep_d.overflow, "second pair queues did not overflow");
+
+    /* A peer can assign a different dynamic Opus payload on its own stream. */
+    CHECK(call_signal_build_audio_answer("2147483648", 4444u, 109, json, sizeof(json),
+                                         &json_len) == HAL_OK, "build updated audio offer");
+    rc = call_control_send_message(&ep_d.ctrl.control, json, json_len, packet,
+                                   sizeof(packet), &packet_len);
+    CHECK(rc == HAL_OK && call_controller_handle_packet(&ep_c.ctrl, packet, packet_len) == HAL_OK,
+          "receive updated offer");
+    CHECK(ep_c.ctrl.peer_audio_pt == 109 && ep_c.ctrl.peer_audio_ssrc == 4444u
+          && ep_c.negotiated_events == 1, "update peer codec without restarting media");
 
     /* Garbage must be rejected without changing controller state. */
     memset(packet, 0, sizeof(packet));

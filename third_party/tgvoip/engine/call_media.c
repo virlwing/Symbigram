@@ -394,15 +394,23 @@ static void handle_rtp(call_media *m, const hal_u8 *packet, hal_size len)
 
     hal_u8 plain[CALL_MEDIA_MAX_DTLS_PACKET];
 
-    if (!m->media_started || len < 12u || get_be32(packet+8) != m->ctrl.peer_audio_ssrc) return;
+    if (!m->media_started || len < 12u) return;
+    if (!m->ctrl.peer_audio_ssrc || get_be32(packet + 8) != m->ctrl.peer_audio_ssrc) {
+        m->rtp_other_stream++;
+        return;
+    }
     rc = voip_srtp_unprotect_rtp(m->srtp_in, packet, len, plain,
                                  sizeof(plain), &payload_len);
     if (rc != HAL_OK) {
         m->rtp_drops++;
         return;
     }
-    if (payload_len < 13u || (plain[0] >> 6) != 2u
-        || (plain[1] & 0x7fu) != OPUS_PAYLOAD_TYPE) {
+    if (payload_len < 13u || (plain[0] >> 6) != 2u) {
+        m->rtp_drops++;
+        return;
+    }
+    if ((plain[1] & 0x7fu) != (unsigned)m->ctrl.peer_audio_pt) {
+        m->rtp_other_payload++;
         m->rtp_drops++;
         return;
     }
