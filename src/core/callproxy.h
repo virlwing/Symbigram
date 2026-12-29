@@ -32,7 +32,7 @@ public:
     int receivePacket(hal_udp *socket, hal_addr *from, void *data, hal_size cap, hal_size *len);
 private:
     friend class S60Stream<CallProxy>;
-    enum State { Idle, Connecting, Method, Auth, Associate, Ready, Failed };
+    enum State { Idle, Connecting, Method, Challenge, Auth, Associate, Ready, Failed };
     void onConnected();
     void onReadyRead();
     void onDisconnected();
@@ -42,7 +42,8 @@ private:
     State state;
     hal_u32 started;
     QString failure;
-    QByteArray input, user, password;
+    QByteArray input, user, password, pairing;
+    int method;
     hal_addr relay;
     hal_u8 wire[2200];
 };

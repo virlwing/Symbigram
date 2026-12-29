@@ -85,3 +85,15 @@ win32:LIBS += -ladvapi32
 
 # Vendored Opus codec (voice messages).
 include($$PWD/opus.pri)
+
+# Account storage is shared with the desktop CLI. The X6 already builds
+# the complete voice TLS library from tgvoip.pri.
+HEADERS += $$PWD/src/core/proxyvault.h
+SOURCES += $$PWD/src/core/proxyvault.cpp
+symbian:LIBS += -lefsrv
+!contains(DEFINES, SGM_S60V5) {
+    VAULT_TLS = $$PWD/third_party/tgvoip/third_party/mbedtls
+    INCLUDEPATH += $$VAULT_TLS/include $$VAULT_TLS/library
+    SOURCES += $$VAULT_TLS/library/chacha20.c $$VAULT_TLS/library/poly1305.c \
+               $$VAULT_TLS/library/chachapoly.c $$VAULT_TLS/library/constant_time.c
+}

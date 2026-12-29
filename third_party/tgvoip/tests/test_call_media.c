@@ -362,6 +362,22 @@ static int setup_endpoint(endpoint *e, endpoint *peer, int caller,
     return call_media_init(&e->media, key, caller, &e->local, &io);
 }
 
+static int silence_udp(void *ctx, const hal_addr *to, const void *data, hal_size len)
+{
+    (void)ctx; (void)to; (void)data; (void)len;
+    return HAL_OK;
+}
+
+static int speaker_result;
+static int broken_speaker(void *ctx, const hal_s16 *frame)
+{
+    (void)ctx; (void)frame;
+    return speaker_result;
+}
+
+enum scenario { NORMAL, NO_ANSWER, EARLY_LOSS, NO_OUTPUT, BLOCKED_OUTPUT };
+static enum scenario scenario;
+
 static int run_call(void)
 {
     hal_u8 key[CALL_KEY_SIZE];
@@ -458,6 +474,12 @@ static int run_call(void)
 
     CHECK(call_media_start(&ep_caller.media) == HAL_OK, "caller start emits setup");
     CHECK(call_media_start(&ep_callee.media) == HAL_OK, "callee start is a no-op");
+    if (scenario == NO_ANSWER) {
+        hal_sim_advance_ms(CALL_MEDIA_SETUP_MS);
+        CHECK(call_media_tick(&ep_caller.media, hal_now_ms()) == HAL_ERR_TIMEOUT &&
+              call_media_has_failed(&ep_caller.media), "no peer setup times out");
+        goto done;
+    }
     CHECK(pump_signaling() == HAL_OK, "initial signaling pump");
     CHECK(ep_caller.media.ctrl.remote_setup_known
           && ep_callee.media.ctrl.remote_setup_known,
@@ -536,6 +558,10 @@ static int run_call(void)
     CHECK(ep_caller.media.rtcp.rr_received && ep_callee.media.rtcp.rr_received,
           "SRTCP receiver reports before capture");
     for (i = 0; i < FRAMES; i++) {
+        if (scenario == EARLY_LOSS) {
+            if (i == 1) ep_callee.media.io.udp_send = silence_udp;
+            if (i == 13) ep_callee.media.io.udp_send = udp_send;
+        }
         fill_tone(mic_a, CALL_MEDIA_FRAME_SAMPLES, &phase_a, 23u, 12000L);
         fill_tone(mic_b, CALL_MEDIA_FRAME_SAMPLES, &phase_b, 47u, 8000L);
         if (hal_sim_audio_push_mic(ep_caller.audio, mic_a) != HAL_OK) break;
@@ -586,6 +612,29 @@ static int run_call(void)
            ep_callee.media.frames_played, ep_callee.media.rtp_drops,
            energy_b, samples_b);
 
+    if (scenario == EARLY_LOSS) {
+        call_media *a = &ep_caller.media;
+        CHECK(voip_jitter_decoded_packets(a->jitter) > 90u &&
+              voip_jitter_drop_count(a->jitter) == 1u, "restart partial prefill after early gap");
+        /* Drain already queued peer traffic, then simulate a disconnected path. */
+        CHECK(call_media_tick(a, hal_now_ms()) == HAL_OK, "drain last peer packets");
+        hal_sim_advance_ms(CALL_MEDIA_IDLE_MS);
+        CHECK(call_media_tick(a, hal_now_ms()) == HAL_ERR_TIMEOUT &&
+              !call_media_is_media_active(a), "lost peer stops media");
+        goto done;
+    }
+    if (scenario == NO_OUTPUT || scenario == BLOCKED_OUTPUT) {
+        call_media *a = &ep_caller.media;
+        a->io.audio_spk_write = broken_speaker;
+        speaker_result = scenario == NO_OUTPUT ? HAL_ERR_IO : HAL_ERR_AGAIN;
+        if (scenario == BLOCKED_OUTPUT) {
+            CHECK(call_media_tick(a, hal_now_ms()) == HAL_OK, "tolerate temporary speaker backpressure");
+            hal_sim_advance_ms(CALL_MEDIA_SPEAKER_STALL_MS);
+        }
+        CHECK(call_media_tick(a, hal_now_ms()) == HAL_ERR_IO && a->audio_error == 2 &&
+              !call_media_is_media_active(a), "report failed or persistently blocked speaker");
+        goto done;
+    }
     if (relay_mode == 2) {
         hal_u8 invalid[28];
         hal_size size = sizeof(invalid);
@@ -624,6 +673,7 @@ static int run_call(void)
               "expired selected relay clears active voice state");
 
     }
+done:
     call_media_destroy(&ep_caller.media);
     hal_audio_stop(ep_caller.audio);
     hal_audio_close(ep_caller.audio);
@@ -650,7 +700,19 @@ int main(void)
     CHECK(stats.highest == 65537u && stats.received == 3 && !stats.jitter16,
           "RTP timestamp and sequence wrap in RTCP reports");
     if (run_call()) return 1;
+    scenario = NO_ANSWER;
+    if (run_call()) return 1;
+    scenario = NO_OUTPUT;
+    if (run_call()) return 1;
+    scenario = BLOCKED_OUTPUT;
+    if (run_call()) return 1;
+    scenario = EARLY_LOSS;
+    if (run_call()) return 1;
+    relay_mode = 2;
+    if (run_call()) return 1;
+    scenario = NORMAL;
     relay_mode = 1;
+    forwarded = blocked = 0;
     if (run_call()) return 1;
     relay_mode = 2;
     forwarded = blocked = 0;

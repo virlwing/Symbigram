@@ -1,5 +1,6 @@
 // Standalone S60 loopback smoke test. Build in place of main_s60.cpp.
 #include "callproxy.h"
+#include "crypto.h"
 #include <QApplication>
 #include <QTime>
 #include <QFile>
@@ -39,7 +40,16 @@ int main(int argc,char **argv) {
     c.enabled=true;
     c.host=QLatin1String("127.0.0.1");
     c.port=QString::number(ntohs(s.sin_port));
-    c.user=QLatin1String("x"); c.password=QLatin1String("y");
+    c.user=QLatin1String("x6-pair");
+    c.password=QString(32, QLatin1Char('b'));
+    CallProxySettings legacy=c;
+    legacy.host=QLatin1String("192.0.2.1");
+    legacy.user=QLatin1String("old");
+    CallProxy blocked;
+    blocked.open(legacy);
+    CHECK(!blocked.error().isEmpty() && !blocked.ready());
+    const QByteArray challenge(32, 's');
+    QByteArray pairing;
     CallProxy proxy;
     proxy.open(c);
     hal_addr to;
@@ -64,14 +74,24 @@ int main(int argc,char **argv) {
             int n=::recv(fd,buf,sizeof(buf),0);
             CHECK(n>0);
             input.append(buf,n);
-            const char *requests[]={"050102","0101780179","05030001000000000000"};
-            const char *replies[]={"0502","0100","0500000100000000"};
-            QByteArray expected=QByteArray::fromHex(requests[state]);
-            if(input.size()>=expected.size()) {
-                CHECK(input==expected);
+            const int sizes[]={3,64,10};
+            if(input.size()>=sizes[state]) {
+                CHECK(input.size()==sizes[state] && !input.contains(c.password.toUtf8()));
+                QByteArray reply;
+                if (state==0) {
+                    CHECK(input.toHex()=="050180");
+                    reply=QByteArray::fromHex("0580")+challenge;
+                } else if (state==1) {
+                    pairing=challenge+input.left(32);
+                    CHECK(input.mid(32)==Crypto::hmacSha256(c.password.toUtf8(),
+                                                            "Symbigram client v1"+pairing));
+                    reply=QByteArray::fromHex("0100");
+                } else {
+                    CHECK(input.toHex()=="05030001000000000000");
+                    reply=QByteArray::fromHex("0500000100000000")+char(port>>8)+char(port);
+                    reply+=Crypto::hmacSha256(c.password.toUtf8(),"Symbigram relay v1"+pairing+reply);
+                }
                 input.clear();
-                QByteArray reply=QByteArray::fromHex(replies[state]);
-                if(state==2) reply+=QByteArray(1,char(port>>8))+char(port);
                 CHECK(::send(fd,reply.constData(),reply.size(),0)==reply.size());
                 ++state;
             }

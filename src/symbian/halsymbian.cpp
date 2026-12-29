@@ -92,6 +92,7 @@ struct hal_audio : public MMdaAudioInputStreamCallback,
     bool started;
     bool mic_ready;
     bool spk_ready;
+    bool spk_failed, mic_failed;
     bool mic_pending;
     bool spk_pending;
 
@@ -101,7 +102,7 @@ struct hal_audio : public MMdaAudioInputStreamCallback,
           spk_count(0), mic(0), spk(0), mic_buf(mic_storage, 0, 0),
           spk_buf(spk_storage, 0, 0), mic_wait(0), partial(0),
           muted(false), discard_next(false), started(false), mic_ready(false),
-          spk_ready(false), mic_pending(false), spk_pending(false)
+          spk_ready(false), spk_failed(false), mic_failed(false), mic_pending(false), spk_pending(false)
     {
     }
 
@@ -119,7 +120,7 @@ struct hal_audio : public MMdaAudioInputStreamCallback,
         mic_buf.SetLength(0);
         TRAP(err, mic->ReadL(mic_buf));
         if (err == KErrNone) mic_pending = true;
-        else mic_ready = false;
+        else { mic_ready = false; mic_failed = true; }
     }
 
     static void captured(void *ctx, const TDesC8 &data)
@@ -177,12 +178,12 @@ struct hal_audio : public MMdaAudioInputStreamCallback,
         spk_buf.SetLength(TInt(frame_bytes));
         TRAP(err, spk->WriteL(spk_buf));
         if (err == KErrNone) spk_pending = true;
-        else spk_ready = false;
+        else { spk_ready = false; spk_failed = true; }
     }
 
     void MaiscOpenComplete(TInt aError)
     {
-        if (aError != KErrNone || mic == 0) { mic_ready = false; return; }
+        if (aError != KErrNone || mic == 0) { mic_ready = false; mic_failed = true; return; }
         mic_ready = true;
         TRAP_IGNORE(mic->SetGain(mic->MaxGain()));
         issueMicRead();
@@ -191,7 +192,8 @@ struct hal_audio : public MMdaAudioInputStreamCallback,
     void MaiscBufferCopied(TInt aError, const TDesC8 &aBuffer)
     {
         mic_pending = false;
-        if (!started || aError != KErrNone) return;
+        if (!started || !mic) return;
+        if (aError != KErrNone) { mic_failed = true; return; }
         pushMic(aBuffer);
         issueMicRead();
     }
@@ -200,11 +202,12 @@ struct hal_audio : public MMdaAudioInputStreamCallback,
     {
         mic_pending = false;
         mic_ready = false;
+        if (started && mic) mic_failed = true;
     }
 
     void MaoscOpenComplete(TInt aError)
     {
-        if (aError != KErrNone || spk == 0) { spk_ready = false; return; }
+        if (aError != KErrNone || spk == 0) { spk_ready = false; spk_failed = true; return; }
         spk_ready = true;
         TRAP_IGNORE(spk->SetVolume(spk->MaxVolume()));
         pumpSpk();
@@ -214,13 +217,15 @@ struct hal_audio : public MMdaAudioInputStreamCallback,
     {
         spk_pending = false;
         if (!started) return;
-        if (aError != KErrNone && aError != KErrAbort) { spk_ready = false; return; }
+        if (aError != KErrNone && aError != KErrAbort) { spk_ready = false; spk_failed = true; return; }
         pumpSpk();
     }
 
-    void MaoscPlayComplete(TInt)
+    void MaoscPlayComplete(TInt error)
     {
         spk_pending = false;
+        if (started && error != KErrNone && error != KErrUnderflow && error != KErrAbort)
+            spk_failed = true;
         if (started) pumpSpk();
     }
 };
@@ -664,6 +669,7 @@ int hal_audio_start(hal_audio *audio)
         return HAL_ERR_INVAL;
     if (audio->started) return HAL_OK;
 
+    audio->mic_failed = audio->spk_failed = false;
     audio->started = true;
     audio->mic_ready = false;
     audio->spk_ready = false;
@@ -761,6 +767,7 @@ int hal_audio_mic_read(hal_audio *audio, hal_s16 *frame)
     if (audio == 0 || audio->mic_ring == 0 || frame == 0) return HAL_ERR_INVAL;
     if (!audio->started || audio->muted) return HAL_ERR_AGAIN;
     audio->checkInput();
+    if (audio->mic_failed || (!audio->mic && !audio->capture.active())) return HAL_ERR_IO;
     if (!audio->mic_count) return HAL_ERR_AGAIN;
     memcpy(frame, audio->mic_ring + audio->mic_head * audio->frame_samples,
            audio->frame_bytes);
@@ -774,6 +781,7 @@ int hal_audio_spk_write(hal_audio *audio, const hal_s16 *frame)
     hal_u32 slot;
 
     if (audio == 0 || audio->spk_ring == 0 || frame == 0) return HAL_ERR_INVAL;
+    if (audio->spk_failed) return HAL_ERR_IO;
     if (!audio->started || audio->spk_count >= audio->spk_cap) return HAL_ERR_AGAIN;
     slot = (audio->spk_head + audio->spk_count) % audio->spk_cap;
     memcpy(audio->spk_ring + slot * audio->frame_samples, frame,

@@ -2,6 +2,11 @@
 credentials.cfg
 src/core/tgcredentials.h
 session.dat
+session.dat.*
+secretchats.dat
+secretchats.dat.*
+account-v1.key
+proxy-v1.key
 *.session
 
 # build output

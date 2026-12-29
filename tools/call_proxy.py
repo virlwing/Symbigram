@@ -6,6 +6,7 @@ must itself have a working route to Telegram's voice relays. No TCP proxy,
 port forwarding, changes to network settings or third-party dependencies.
 """
 import argparse
+import hmac
 import ipaddress
 import secrets
 import select
@@ -36,22 +37,28 @@ def read_exact(control, count):
 
 
 def handshake(control, password):
+    """Private SOCKS method 0x80. Never fall back to plaintext passwords."""
     control.settimeout(8)
-    if read_exact(control, 3) != b"\x05\x01\x02":
+    if read_exact(control, 3) != b"\x05\x01\x80":
         control.sendall(b"\x05\xff")
-        return False
-    control.sendall(b"\x05\x02")
-    version, length = read_exact(control, 2)
-    user = read_exact(control, length)
-    supplied = read_exact(control, read_exact(control, 1)[0])
-    if version != 1 or user != b"x6" or not secrets.compare_digest(supplied, password):
+        return None
+    nonce = secrets.token_bytes(32)
+    control.sendall(b"\x05\x80" + nonce)
+    pairing = nonce + read_exact(control, 32)
+    expected = hmac.digest(password, b"Symbigram client v1" + pairing, "sha256")
+    if not secrets.compare_digest(read_exact(control, 32), expected):
         control.sendall(b"\x01\x01")
-        return False
+        return None
     control.sendall(b"\x01\x00")
     if read_exact(control, 10) != b"\x05\x03\x00\x01" + bytes(6):
         control.sendall(b"\x05\x07\x00\x01" + bytes(6))
-        return False
-    return True
+        return None
+    return pairing
+
+
+def association_reply(address, password, pairing):
+    reply = b"\x05\x00\x00\x01" + address_bytes(address)
+    return reply + hmac.digest(password, b"Symbigram relay v1" + pairing + reply, "sha256")
 
 
 def endpoint(packet):
@@ -105,13 +112,14 @@ def serve(listener, client, password):
             if addr[0] != client:
                 continue
             try:
-                if not handshake(control, password):
+                pairing = handshake(control, password)
+                if pairing is None:
                     continue
                 with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as phone, \
                         socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as internet:
                     phone.bind((host, 0))
                     internet.bind(("0.0.0.0", 0))
-                    control.sendall(b"\x05\x00\x00\x01" + address_bytes(phone.getsockname()))
+                    control.sendall(association_reply(phone.getsockname(), password, pairing))
                     print("UDP association accepted", flush=True)
                     sent, received = forward(control, phone, internet, client)
                     print(f"Closed. Sent {sent} packets, received {received}.", flush=True)
@@ -133,8 +141,8 @@ def main():
         with socket.socket() as listener:
             listener.bind((host, 1080))
             listener.listen(2)
-            password = secrets.token_hex(6)
-            print(f"Call proxy > SOCKS5\nServer {host}\nPort 1080\nUsername x6\nPassword {password}")
+            password = secrets.token_hex(16)
+            print(f"Call proxy > SOCKS5\nServer {host}\nPort 1080\nUsername x6-pair\nPassword {password}")
             print("Keep this window open. Ctrl+C stops sharing. Password changes each run.")
             serve(listener, client, password.encode("ascii"))
     except (ValueError, OSError) as error:

@@ -1,28 +1,42 @@
 """Offline checks for the X6 Mac helper. Run python3 tools/test_call_proxy.py."""
 import socket
+import hmac
 import unittest
 from unittest.mock import Mock, patch
 import call_proxy as proxy
 
 
 class CallProxyTest(unittest.TestCase):
-    def exchange(self, request, expected, ok):
+    def exchange(self, request, expected, result):
         client, server = socket.socketpair()
-        with client, server:
+        with client, server, patch.object(proxy.secrets, "token_bytes", return_value=b"s"*32):
             client.sendall(request)
             client.shutdown(socket.SHUT_WR)
-            self.assertEqual(proxy.handshake(server, b"secret"), ok)
+            self.assertEqual(proxy.handshake(server, b"test-code"), result)
             server.shutdown(socket.SHUT_WR)
             self.assertEqual(client.recv(128), expected)
+            self.assertNotIn(b"test-code", request + expected)
 
     def test_auth_and_request(self):
-        hello = bytes.fromhex("0501020102783606") + b"secret"
-        ok = bytes.fromhex("05020100")
-        self.exchange(hello + bytes.fromhex("05030001") + bytes(6), ok, True)
+        pairing = b"s"*32 + b"c"*32
+        proof = hmac.digest(b"test-code", b"Symbigram client v1" + pairing, "sha256")
+        hello = bytes.fromhex("050180") + pairing[32:] + proof
+        ok = bytes.fromhex("0580") + pairing[:32] + bytes.fromhex("0100")
+        self.exchange(hello + bytes.fromhex("05030001") + bytes(6), ok, pairing)
         self.exchange(hello + bytes.fromhex("05010001") + bytes(6),
-                      ok + bytes.fromhex("05070001") + bytes(6), False)
-        self.exchange(hello[:-1] + b"X", bytes.fromhex("05020101"), False)
-        self.exchange(bytes.fromhex("050100"), bytes.fromhex("05ff"), False)
+                      ok + bytes.fromhex("05070001") + bytes(6), None)
+        self.exchange(hello[:-32] + bytes(32), ok[:-1] + b"\1", None)
+        for method in (0, 2):
+            self.exchange(bytes([5, 1, method]), bytes.fromhex("05ff"), None)
+
+    def test_relay_proof(self):
+        pairing = b"s"*32 + b"c"*32
+        reply = proxy.association_reply(("127.0.0.1", 1080), b"test-code", pairing)
+        self.assertEqual(reply[:10], bytes.fromhex("050000017f0000010438"))
+        self.assertEqual(reply[10:], hmac.digest(b"test-code",
+                         b"Symbigram relay v1" + pairing + reply[:10], "sha256"))
+        self.assertNotEqual(reply[10:], proxy.association_reply(("127.0.0.1", 1081),
+                            b"test-code", pairing)[10:])
 
     def test_client_and_destination_limits(self):
         for address in ("0.0.0.0", "8.8.8.8", "224.0.0.1", "::1"):

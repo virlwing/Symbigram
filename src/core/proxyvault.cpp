@@ -6,6 +6,15 @@
 #include <QFile>
 #include <QSettings>
 #include <QTemporaryFile>
+#include <QFileInfo>
+#ifdef Q_OS_SYMBIAN
+#include <f32file.h>
+#elif defined(Q_OS_WIN)
+#include <windows.h>
+#else
+#include <unistd.h>
+#include <stdio.h>
+#endif
 #include <mbedtls/chachapoly.h>
 #include <mbedtls/platform_util.h>
 
@@ -26,7 +35,7 @@ QString prefix(ProxyVault::Group g)
     return g == ProxyVault::Voice ? QLatin1String("callProxy/") : QLatin1String("proxy/");
 }
 
-bool readKey(QByteArray &key, bool create)
+bool readKey(QByteArray &key, bool create, bool account)
 {
 #ifdef Q_OS_SYMBIAN
     // Both Symbigram targets have SID 0xE4B1C2D3. Do not use shared C:/Data.
@@ -34,7 +43,7 @@ bool readKey(QByteArray &key, bool create)
 #else
     const QString dir = QDir::homePath() + QLatin1String("/.symbigram");
 #endif
-    QFile f(dir + QLatin1String("/proxy-v1.key"));
+    QFile f(dir + QLatin1String(account ? "/account-v1.key" : "/proxy-v1.key"));
     if (create && !f.exists()) {
         if (!QDir().mkpath(dir)) return false;
         QTemporaryFile tmp(f.fileName() + QLatin1String(".XXXXXX"));
@@ -76,18 +85,19 @@ const unsigned char *bytes(const QByteArray &a)
     return reinterpret_cast<const unsigned char *>(a.constData());
 }
 
-bool transform(bool seal, const QByteArray &aad, QByteArray &plain, QByteArray &box)
+bool transform(bool seal, const QByteArray &aad, QByteArray &plain, QByteArray &box, bool account = false)
 {
-    if (!seal && (box.size() <= Header || box.size() > Header + 16384)) return false;
+    const int limit = account ? 1024 * 1024 : 16384;
+    if (!seal && (box.size() <= Header || box.size() > Header + limit)) return false;
     if (seal) {
-        if (plain.size() > 16384) return false;
+        if (plain.size() > limit) return false;
         box = Crypto::randomBytes(NonceSize);
         box.resize(Header + plain.size());
     } else {
         plain.resize(box.size() - Header);
     }
     QByteArray key;
-    if (!readKey(key, seal)) return false;
+    if (!readKey(key, seal, account)) return false;
     mbedtls_chachapoly_context ctx;
     mbedtls_chachapoly_init(&ctx);
     int rc = mbedtls_chachapoly_setkey(&ctx, bytes(key));
@@ -171,4 +181,99 @@ bool ProxyVault::load(QSettings &s, Group g, QString &credential)
     if (ok) credential = QString::fromUtf8(plain.constData(), plain.size());
     mbedtls_platform_zeroize(plain.data(), plain.size());
     return ok;
+}
+
+namespace {
+QByteArray fileContext(AccountStore::Record type)
+{
+    return type == AccountStore::Session ? QByteArray("Symbigram/session/v1")
+                                          : QByteArray("Symbigram/secret-chats/v1");
+}
+
+// Same-directory native renames only. Qt 4 QFile::rename may fall back
+// to copying. EKA2L1 implements RFs::Replace by deleting the target first,
+// so journal the previous file with RFs::Rename instead.
+bool replaceFile(const QString &from, const QString &to)
+{
+#ifdef Q_OS_SYMBIAN
+    const QString src = QDir::toNativeSeparators(from);
+    const QString dst = QDir::toNativeSeparators(to);
+    RFs fs;
+    if (fs.Connect() != KErrNone) return false;
+    if (src.size() > KMaxFileName || dst.size() > KMaxFileName - 9) {
+        fs.Close();
+        return false;
+    }
+    const TPtrC source(src.utf16(), src.size()), target(dst.utf16(), dst.size());
+    const QString old = dst + QLatin1String(".previous");
+    const TPtrC backup(old.utf16(), old.size());
+    TInt err = fs.Rename(target, backup);
+    const bool previous = err == KErrNone;
+    if (previous || err == KErrNotFound) {
+        err = fs.Rename(source, target);
+        if (previous) {
+            if (err == KErrNone) err = fs.Delete(backup);
+            else fs.Rename(backup, target);
+        }
+    }
+    fs.Close();
+    return err == KErrNone;
+#elif defined(Q_OS_WIN)
+    return MoveFileExW(reinterpret_cast<LPCWSTR>(from.utf16()), reinterpret_cast<LPCWSTR>(to.utf16()),
+                       MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) != 0;
+#else
+    return ::rename(QFile::encodeName(from).constData(), QFile::encodeName(to).constData()) == 0;
+#endif
+}
+}
+
+AccountStore::Result AccountStore::read(const QString &path, Record record, QByteArray &plain)
+{
+    plain.clear();
+    QFile f(path);
+    const QString old = path + QLatin1String(".previous");
+    if (!f.exists() && QFile::exists(old) && !replaceFile(old, path)) return Invalid;
+    if (!f.exists()) return Missing;
+    if (!f.open(QIODevice::ReadOnly) || f.size() < 4 || f.size() > 1024 * 1024 + Header + 4)
+        return Invalid;
+    QByteArray data = f.readAll();
+    if (data.size() != f.size() || f.error() != QFile::NoError) return Invalid;
+    if (data.startsWith(record == Session ? "SGM1" : "SGMS")) {
+        plain = data;
+        return Legacy;
+    }
+    if (!data.startsWith("SGV1")) return Invalid;
+    data.remove(0, 4);
+    if (!transform(false, fileContext(record), plain, data, true)) {
+        mbedtls_platform_zeroize(plain.data(), plain.size());
+        plain.clear();
+        return Invalid;
+    }
+    if (QFile::exists(old) && !QFile::remove(old)) return Invalid;
+    return Verified;
+}
+
+bool AccountStore::write(const QString &path, Record record, const QByteArray &plain)
+{
+    if (plain.isEmpty() || path.isEmpty()) return false;
+    QByteArray box, input = plain;
+    try {
+        if (!transform(true, fileContext(record), input, box, true)) return false;
+    } catch (...) { return false; }
+    const QFileInfo dest(path);
+    if (!QDir().mkpath(dest.absolutePath())) return false;
+    QTemporaryFile f(dest.absoluteFilePath() + QLatin1String(".XXXXXX"));
+    if (!f.open()) return false;
+#ifndef Q_OS_SYMBIAN
+    if (!f.setPermissions(QFile::ReadOwner | QFile::WriteOwner)) return false;
+#endif
+    if (f.write("SGV1", 4) != 4 || f.write(box) != box.size() || !f.flush()) return false;
+#if defined(Q_OS_UNIX) && !defined(Q_OS_SYMBIAN)
+    if (::fsync(f.handle()) != 0) return false;
+#endif
+    const QString temp = f.fileName();
+    f.close();
+    if (f.error() != QFile::NoError || !replaceFile(temp, dest.absoluteFilePath())) return false;
+    f.setAutoRemove(false);
+    return true;
 }

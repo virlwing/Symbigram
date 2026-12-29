@@ -1,6 +1,7 @@
 // Symbigram - a Telegram client for Symbian Anna/Belle.
 // Copyright (C) 2026 - GPL-3.0-or-later, see LICENSE.
 #include "telegramsession.h"
+#include "proxyvault.h"
 #include "secretapi.h"
 #include "tlwriter.h"
 #include "bigint.h"
@@ -108,13 +109,13 @@ int TelegramSession::unixNow() { return int(QDateTime::currentDateTime().toTime_
 TelegramSession::TelegramSession(QObject *parent)
     : QObject(parent), m_moved(0), m_srp(0), m_state(Disconnected), m_dcId(TelegramServers::DefaultDc), m_signedIn(false),
       m_mtprotoPort(0),
-      m_stateDirty(false), m_qrExpires(0), m_passwordNeeded(false), m_movedDc(0), m_loggingOut(false),
+      m_stateDirty(false), m_secretsDirty(false), m_storageBlocked(false), m_qrExpires(0), m_passwordNeeded(false), m_movedDc(0), m_loggingOut(false),
       m_codeNeeded(false), m_codeLength(0), m_selfId(0),
       m_archiveHasMore(false), m_archiveLoaded(false), m_dialogsHaveMore(false), m_dialogsLoading(false),
       m_differencePending(false), m_online(false), m_nextJobId(1),
       m_dhG(0), m_dhVersion(0), m_dhReady(false),
       m_call(0), m_callSignaling(0), m_callStartPending(false), m_callAcceptPending(false),
-      m_callDiscardPending(false), m_callDiscardBusy(false)
+      m_callGeneration(1)
 {
 #ifdef SGM_S60V5
     m_callMedia = 0;
@@ -143,7 +144,6 @@ TelegramSession::TelegramSession(QObject *parent)
 
 TelegramSession::~TelegramSession()
 {
-    m_callDiscardPending = false;
     delete m_callSignaling;
     m_callSignaling = 0;
 #ifdef SGM_S60V5
@@ -169,8 +169,9 @@ void TelegramSession::setState(State s)
 void TelegramSession::setSessionFile(const QString &path)
 {
     m_sessionFile = path;
+    m_storageBlocked = m_stateDirty = m_secretsDirty = false;
     loadSessionFile();
-    loadSecrets();
+    if (!m_storageBlocked && !path.isEmpty()) loadSecrets();
 }
 
 void TelegramSession::loadSessionFile()
@@ -178,9 +179,15 @@ void TelegramSession::loadSessionFile()
     m_authKey = AuthKey();
     m_signedIn = false;
     m_updateState = TgUpdateState();
-    QFile f(m_sessionFile);
-    if (!f.open(QIODevice::ReadOnly)) return;
-    QDataStream s(&f);
+    m_selfId = 0;
+    m_dcKeys.clear();
+    if (m_sessionFile.isEmpty()) return;
+    QByteArray data;
+    const AccountStore::Result status = AccountStore::read(m_sessionFile, AccountStore::Session, data);
+    if (status == AccountStore::Missing) return;
+    m_storageBlocked = true; // Never overwrite an unreadable file during a reconnect.
+    if (status == AccountStore::Invalid) return;
+    QDataStream s(data);
     s.setVersion(QDataStream::Qt_4_7);
     quint32 magic = 0;
     s >> magic;
@@ -192,6 +199,7 @@ void TelegramSession::loadSessionFile()
     if (s.status() == QDataStream::Ok && !s.atEnd()) {
         qint32 count = 0;
         s >> count;
+        if (count < 0 || count > 64) return;
         for (int i = 0; i < count && s.status() == QDataStream::Ok; ++i) {
             qint32 dc = 0;
             AuthKey k;
@@ -199,36 +207,41 @@ void TelegramSession::loadSessionFile()
             if (k.isValid()) m_dcKeys.insert(dc, k);
         }
     }
-    if (s.status() != QDataStream::Ok || !m_authKey.isValid()) {
-        // A half-written file: sign in again rather than crash on every launch.
+    if (s.status() != QDataStream::Ok || !s.atEnd() || !m_authKey.isValid() || signedIn > 1) {
+        // Keep an unreadable save intact until the user can restore their data.
         m_authKey = AuthKey();
         m_selfId = 0;
         return;
     }
+    m_storageBlocked = false;
     m_signedIn = signedIn != 0;
     if (m_dcId < 1 || m_dcId > 5) m_dcId = TelegramServers::DefaultDc;
+    if (status == AccountStore::Legacy) {
+        saveSessionFile();
+        if (m_stateDirty) m_storageBlocked = true;
+    }
 }
 
 void TelegramSession::saveSessionFile()
 {
-    if (m_sessionFile.isEmpty()) return;
-    if (!m_authKey.isValid()) { QFile::remove(m_sessionFile); return; }
-    QDir().mkpath(QFileInfo(m_sessionFile).absolutePath());
-    QFile f(m_sessionFile);
-    if (!f.open(QIODevice::WriteOnly | QIODevice::Truncate)) return;
-    QDataStream s(&f);
+    if (m_storageBlocked || m_sessionFile.isEmpty() || !m_authKey.isValid()) return;
+    QByteArray data;
+    QDataStream s(&data, QIODevice::WriteOnly);
     s.setVersion(QDataStream::Qt_4_7);
     s << SessionMagic << m_authKey.key << m_authKey.keyId << m_authKey.serverSalt << m_authKey.timeOffset << m_dcId
       << quint8(m_signedIn ? 1 : 0) << m_updateState.pts << m_updateState.qts << m_updateState.date << m_updateState.seq << m_selfId;
     s << qint32(m_dcKeys.size());
     for (QHash<int, AuthKey>::const_iterator it = m_dcKeys.constBegin(); it != m_dcKeys.constEnd(); ++it)
         s << qint32(it.key()) << it.value().key << it.value().keyId << it.value().serverSalt << it.value().timeOffset;
-    m_stateDirty = false;
+    m_stateDirty = s.status() != QDataStream::Ok ||
+                   !AccountStore::write(m_sessionFile, AccountStore::Session, data);
+    if (m_stateDirty) emit notice(tr("Could not save the session. Check free space."));
 }
 
 void TelegramSession::saveState()
 {
     if (m_stateDirty) saveSessionFile();
+    if (m_secretsDirty) saveSecrets();
 }
 
 void TelegramSession::onSaveTimer()
@@ -241,7 +254,6 @@ void TelegramSession::forgetSession(const QString &reason)
     m_qrPoll->stop();
     m_saveTimer->stop();
     m_client->close();
-    m_callDiscardPending = false;
     clearCurrentCall(QString(), false);
     if (m_moved) { m_moved->deleteLater(); m_moved = 0; }
     m_requests.clear();
@@ -265,7 +277,12 @@ void TelegramSession::forgetSession(const QString &reason)
     m_secretSeen.clear();
     m_secretExpiryTimer->stop();
     m_dhReady = false;
-    if (!m_sessionFile.isEmpty()) QFile::remove(secretFilePath());
+    if (!m_sessionFile.isEmpty()) {
+        QFile::remove(secretFilePath() + QLatin1String(".previous"));
+        QFile::remove(secretFilePath());
+        QFile::remove(m_sessionFile + QLatin1String(".previous"));
+    }
+    m_secretsDirty = m_storageBlocked = false;
     m_peers.clear();
     m_qrUrl.clear();
     m_qrToken.clear();
@@ -287,6 +304,10 @@ void TelegramSession::forgetSession(const QString &reason)
 void TelegramSession::connectToServer()
 {
     if (m_state != Disconnected) return;
+    if (m_storageBlocked) {
+        emit loginError(tr("Check free space or restore the app data and its private key together."));
+        return;
+    }
     m_loggingOut = false;
     m_client->setInfo(m_info);
     setState(Connecting);
@@ -357,6 +378,7 @@ void TelegramSession::disconnectFromServer()
     m_saveTimer->stop();
     saveState();
     m_requests.clear();
+    clearCurrentCall(tr("Connection lost."), true);
     m_client->close();
     if (m_moved) { m_moved->deleteLater(); m_moved = 0; }
     failAllTransfers(tr("Not connected."));
@@ -388,7 +410,6 @@ void TelegramSession::onDisconnected(const QString &reason)
     m_dialogsLoading = false;
     m_differencePending = false;
     failAllTransfers(reason);
-    m_callDiscardPending = false;
     clearCurrentCall(tr("Connection lost."), true);
     if (m_loggingOut) {
         // logOut's answer never came, or came as the connection closed: the local key
@@ -409,6 +430,7 @@ quint64 TelegramSession::sendOn(MtprotoClient *client, Kind kind, const QByteArr
 {
     Request r = req;
     r.kind = kind;
+    r.callGeneration = m_callGeneration;
     quint64 id = client->invoke(body);
     m_requests.insert(id, r);
     return id;
@@ -1781,7 +1803,23 @@ void TelegramSession::onRpcResult(quint64 requestId, const QByteArray &result)
             // phone.PhoneCall: the inner phoneCall* is either an intermediate state
             // (waiting/accepted) or the final phoneCall with the connections.
             TlObject o = TlSchema::readObject(r);
+            if (!m_call || req.callGeneration != m_callGeneration) {
+                const TlObject old = o.ctor() == Tl::PhonePhoneCall ? o.obj("phone_call") : o;
+                if (req.kind == RequestCall && old.longOr("id") &&
+                    (old.ctor() == Tl::PhoneCallWaiting || old.ctor() == Tl::PhoneCallAccepted
+                     || old.ctor() == Tl::PhoneCall))
+                    send(DiscardCall, TgApi::phoneDiscardCall(old.longOr("id"), old.longOr("access_hash"),
+                                                              0, Tl::PhoneCallDiscardReasonHangup));
+                break;
+            }
             handlePhoneCallWrapper(o);
+            if (req.kind == RequestCall && m_call && req.callGeneration == m_callGeneration) {
+                const QList<TlObject> early = m_earlyCallUpdates;
+                m_earlyCallUpdates.clear();
+                foreach (const TlObject &update, early)
+                    if (m_call && req.callGeneration == m_callGeneration && m_call->callId()
+                        && m_call->callId() == update.longOr("id")) handlePhoneCall(update);
+            }
             break;
         }
         case ReceivedCall:
@@ -1802,6 +1840,8 @@ void TelegramSession::onRpcError(quint64 requestId, int code, const QString &typ
 {
     if (!m_requests.contains(requestId)) return;
     Request req = m_requests.take(requestId);
+    if ((req.kind == RequestCall || req.kind == AcceptCall || req.kind == ConfirmCall)
+        && req.callGeneration != m_callGeneration) return;
     emit log(QString::fromLatin1("rpc error %1 %2 (request kind %3)").arg(code).arg(type).arg(int(req.kind)));
 
     if (isAuthGone(type) && req.kind != LogOut && req.kind != ExportToken && req.kind != ImportToken
@@ -2040,7 +2080,6 @@ void TelegramSession::onRpcError(quint64 requestId, int code, const QString &typ
         loadFolders();      // re-sync the cached filters with the server after a rejected change
         break;
     case RequestCall:
-        m_callDiscardPending = false;
         clearCurrentCall(tr("Could not start the call: %1").arg(type), true);
         break;
     case AcceptCall:
@@ -2283,7 +2322,13 @@ void TelegramSession::applyUpdate(const TlObject &u)
     case Tl::UpdateEncryptedChatTyping:
         break;
     case Tl::UpdatePhoneCall:
-        handlePhoneCallWrapper(u.obj("phone_call"));
+        if (m_call && m_call->isCreator() && !m_call->callId()
+            && u.obj("phone_call").ctor() != Tl::PhoneCallRequested) {
+            // Only requestCall can identify the new call. Defer early answers
+            // and hangups until we can check the server-assigned id.
+            if (m_earlyCallUpdates.size() >= 8) m_earlyCallUpdates.removeFirst();
+            m_earlyCallUpdates.append(u.obj("phone_call"));
+        } else handlePhoneCallWrapper(u.obj("phone_call"));
         break;
     case Tl::UpdatePhoneCallSignalingData:
         if (!m_call || m_call->callId() != u.longOr("phone_call_id")) {
@@ -2984,7 +3029,7 @@ void TelegramSession::handleEncryptedMessage(const TlObject &message, int date)
 
 void TelegramSession::startVoiceCall(const TgPeer &user)
 {
-    if (m_call) { emit notice(tr("A call is already in progress.")); return; }
+    if (m_call || m_callStartPending) { emit notice(tr("A call is already in progress.")); return; }
     if (m_state != Online) { emit notice(tr("Connect to Telegram before starting a call.")); return; }
     if (user.kind != TgPeer::User || !user.accessHash) {
         emit notice(tr("That chat cannot be called."));
@@ -3137,17 +3182,20 @@ void TelegramSession::discardCurrentCall(bool busy)
         send(DiscardCall, TgApi::phoneDiscardCall(id, hash, duration,
                                                   busy ? Tl::PhoneCallDiscardReasonBusy
                                                        : Tl::PhoneCallDiscardReasonHangup));
-    } else {
-        // The requestCall answer with the id has not arrived yet. Remember the wish
-        // to hang up; handlePhoneCall() discards the waiting call when it shows up.
-        m_callDiscardPending = true;
-        m_callDiscardBusy = busy;
     }
+#ifdef SGM_S60V5
+    if (m_callMedia && m_callMedia->failed()) {
+        clearCurrentCall(m_callMedia->statusText(), true);
+        return;
+    }
+#endif
     clearCurrentCall(busy ? tr("Call declined.") : tr("Call ended."), true);
 }
 
 void TelegramSession::clearCurrentCall(const QString &reason, bool tellUser)
 {
+    ++m_callGeneration;
+    m_earlyCallUpdates.clear();
     const bool had = m_call != 0 || m_callStartPending || m_callAcceptPending;
     delete m_callSignaling;
     m_callSignaling = 0;
@@ -3187,7 +3235,7 @@ void TelegramSession::handlePhoneCall(const TlObject &o)
         const QByteArray gAHash = o.bytes("g_a_hash");
         const qint64 admin = o.longOr("admin_id");
         const qint64 participant = o.longOr("participant_id");
-        if (m_call || m_callDiscardPending) {
+        if (m_call || m_callStartPending) {
             if (m_call && m_call->callId() == id) return;          // duplicate delivery
             // Already on a call: tell the new caller we are busy.
             send(DiscardCall, TgApi::phoneDiscardCall(id, o.longOr("access_hash"), 0,
@@ -3211,22 +3259,7 @@ void TelegramSession::handlePhoneCall(const TlObject &o)
         return;
     }
 
-    if (!m_call) {
-        if (m_callDiscardPending && id) {
-            // The id of a call the user cancelled before requestCall answered. Discard
-            // it now, unless the server has already torn it down.
-            if (o.ctor() == Tl::PhoneCallDiscarded || o.ctor() == Tl::PhoneCallEmpty) {
-                m_callDiscardPending = false;
-            } else if (o.ctor() == Tl::PhoneCallWaiting || o.ctor() == Tl::PhoneCallAccepted
-                       || o.ctor() == Tl::PhoneCall) {
-                send(DiscardCall, TgApi::phoneDiscardCall(id, o.longOr("access_hash"), 0,
-                                                          m_callDiscardBusy ? Tl::PhoneCallDiscardReasonBusy
-                                                                            : Tl::PhoneCallDiscardReasonHangup));
-                m_callDiscardPending = false;
-            }
-        }
-        return;
-    }
+    if (!m_call) return;
     if (id && m_call->callId() && id != m_call->callId()) return;
 
     switch (o.ctor()) {
@@ -3305,17 +3338,11 @@ void TelegramSession::handlePhoneCall(const TlObject &o)
         servers.p2p = !servers.proxy.enabled && o.flag("flags", 5);
         chooseMediaServers(conns, servers);
         if (!m_callMedia->start(m_call->key(), m_call->role() == PhoneCall::Caller, servers)) {
-            if (servers.proxy.enabled) {
-                send(DiscardCall, TgApi::phoneDiscardCall(m_call->callId(), m_call->accessHash(), 0,
-                                                         Tl::PhoneCallDiscardReasonDisconnect));
-                clearCurrentCall(tr("Proxied voice unavailable. Check UDP and relay support."), true);
-                break;
-            }
-            emit log(QLatin1String("call: media bridge unavailable, using signaling only"));
-            delete m_callMedia;
-            m_callMedia = 0;
-            m_callSignaling = new CallSignaling;
-            m_callSignaling->init(m_call->key(), m_call->role() == PhoneCall::Caller);
+            send(DiscardCall, TgApi::phoneDiscardCall(m_call->callId(), m_call->accessHash(), 0,
+                                                       Tl::PhoneCallDiscardReasonDisconnect));
+            clearCurrentCall(servers.proxy.enabled ? tr("Proxied voice unavailable. Check UDP and relay support.")
+                                                    : tr("Could not start voice. Check audio and network."), true);
+            break;
         } else {
             emit log(QLatin1String("call: media bridge started"));
         }
@@ -3352,33 +3379,55 @@ void TelegramSession::handlePhoneCall(const TlObject &o)
 
 void TelegramSession::saveSecrets()
 {
-    if (m_sessionFile.isEmpty()) return;
-    QString path = secretFilePath();
-    if (m_secretChats.isEmpty()) { QFile::remove(path); return; }
-    QFile f(path);
-    if (!f.open(QIODevice::WriteOnly | QIODevice::Truncate)) return;
-    QDataStream s(&f);
+    if (m_storageBlocked || m_sessionFile.isEmpty()) return;
+    const QString path = secretFilePath();
+    if (m_secretChats.isEmpty()) {
+        const QString old = path + QLatin1String(".previous");
+        m_secretsDirty = (QFile::exists(old) && !QFile::remove(old)) ||
+                         (QFile::exists(path) && !QFile::remove(path));
+        return;
+    }
+    QByteArray data;
+    QDataStream s(&data, QIODevice::WriteOnly);
     s.setVersion(QDataStream::Qt_4_7);
     s << quint32(0x53474d53) << qint32(m_secretChats.size());   // "SGMS"
     for (QHash<int, SecretChat *>::const_iterator it = m_secretChats.constBegin(); it != m_secretChats.constEnd(); ++it)
         it.value()->save(s);
+    m_secretsDirty = s.status() != QDataStream::Ok ||
+                     !AccountStore::write(path, AccountStore::Secrets, data);
+    if (m_secretsDirty) emit notice(tr("Could not save secret chats. Check free space."));
 }
 
 void TelegramSession::loadSecrets()
 {
     qDeleteAll(m_secretChats);
     m_secretChats.clear();
-    QFile f(secretFilePath());
-    if (!f.open(QIODevice::ReadOnly)) return;
-    QDataStream s(&f);
+    QByteArray data;
+    const AccountStore::Result status = AccountStore::read(secretFilePath(), AccountStore::Secrets, data);
+    if (status == AccountStore::Missing) return;
+    m_storageBlocked = true;
+    if (status == AccountStore::Invalid || !m_authKey.isValid()) return;
+    QDataStream s(data);
     s.setVersion(QDataStream::Qt_4_7);
     quint32 magic = 0;
     qint32 count = 0;
     s >> magic >> count;
-    if (magic != 0x53474d53) return;
-    for (int i = 0; i < count && s.status() == QDataStream::Ok; ++i) {
+    if (magic != 0x53474d53 || count < 0 || count > data.size() / 64) return;
+    QHash<int, SecretChat *> chats;
+    for (int i = 0; i < count; ++i) {
         SecretChat *c = new SecretChat;
-        if (c->load(s) && c->chatId() != 0) m_secretChats.insert(c->chatId(), c);
-        else delete c;
+        if (!c->load(s) || !c->chatId() || chats.contains(c->chatId())) {
+            delete c;
+            qDeleteAll(chats);
+            return;
+        }
+        chats.insert(c->chatId(), c);
+    }
+    if (s.status() != QDataStream::Ok || !s.atEnd()) { qDeleteAll(chats); return; }
+    m_secretChats = chats;
+    m_storageBlocked = false;
+    if (status == AccountStore::Legacy) {
+        saveSecrets();
+        if (m_secretsDirty) m_storageBlocked = true;
     }
 }

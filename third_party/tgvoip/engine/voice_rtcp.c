@@ -132,6 +132,7 @@ void voice_read_rtcp(call_media *m, const hal_u8 *p, hal_size n, hal_u32 now)
         size = (((hal_size)q[2] << 8) + q[3] + 1u) * 4u;
         if ((q[1] != 200 && q[1] != 201) || read32(q+4) != m->ctrl.peer_audio_ssrc)
             continue;
+        m->last_peer_ms = now;
         if (q[1] == 200) {
             r->sr_received++;
             r->lsr = read32(q+10);

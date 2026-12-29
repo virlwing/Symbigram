@@ -169,6 +169,7 @@ bool CallMediaBridge::mediaActive() const
 
 QString CallMediaBridge::statusText() const
 {
+    if (m_failed) return m_failureReason;
     if (!m_active || !m_media) return QLatin1String("Call signaling only");
 
     if (m_proxy && !m_proxy->error().isEmpty()) return m_proxy->error();
@@ -280,6 +281,12 @@ void CallMediaBridge::onTick()
     if (rc != HAL_OK || call_media_has_failed(m_media)) {
         m_error = rc != HAL_OK ? rc : call_media_last_error(m_media);
         m_failed = true;
+        if (m_media->audio_error == 2) m_failureReason = tr("Speaker unavailable.");
+        else if (m_media->audio_error == 1) m_failureReason = tr("Microphone unavailable.");
+        else if (m_proxy && !m_proxy->error().isEmpty()) m_failureReason = m_proxy->error();
+        else if (m_error == HAL_ERR_TIMEOUT) m_failureReason = m_media->media_started
+                ? tr("Lost connection to the other caller.") : tr("Voice setup timed out.");
+        else m_failureReason = tr("Voice connection failed.");
         m_failureSummary = summary();
         int error = m_error;
         stop();

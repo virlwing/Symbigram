@@ -433,6 +433,7 @@
     "eikcore.dso",
     "apgrfx.dso",
     "ws32.dso",
+    "efsrv.dso",
     "hal.dso",
     "esock.dso",
     "insock.dso",

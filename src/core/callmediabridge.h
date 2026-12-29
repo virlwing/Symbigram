@@ -90,7 +90,7 @@ private:
     bool m_failed;
     int m_error;
     unsigned m_micFrames, m_micSignal, m_spkSignal;
-    QString m_failureSummary;
+    QString m_failureSummary, m_failureReason;
 };
 
 #endif // CALLMEDIABRIDGE_H

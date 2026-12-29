@@ -53,6 +53,7 @@ public:
     void setClientInfo(const ClientInfo &info) { m_info = info; }
     /// Where the authorisation key and the update position live. Loaded immediately.
     void setSessionFile(const QString &path);
+    bool storageBlocked() const { return m_storageBlocked; }
     bool isSignedIn() const { return m_signedIn; }
     State state() const { return m_state; }
     bool isOnline() const { return m_state == Online; }
@@ -352,8 +353,9 @@ private:
     };
     struct Request
     {
-        Request() : kind(GetSelf), randomId(0), offsetId(0), limit(0), addOffset(0), more(false), folderId(0), secretChatId(0), secret(0), revoke(false), topicId(0), readAll(false), muteState(-1) {}
+        Request() : kind(GetSelf), callGeneration(0), randomId(0), offsetId(0), limit(0), addOffset(0), more(false), folderId(0), secretChatId(0), secret(0), revoke(false), topicId(0), readAll(false), muteState(-1) {}
         Kind kind;
+        quint32 callGeneration;
         TgPeer peer;
         qint64 randomId;
         int offsetId;
@@ -506,7 +508,7 @@ private:
     QByteArray m_mtprotoSecret;
     QString m_mtprotoHost;      // set only for an MTProto proxy: what every link dials
     int m_mtprotoPort;
-    bool m_stateDirty;
+    bool m_stateDirty, m_secretsDirty, m_storageBlocked;
 
     // login
     QString m_qrUrl;
@@ -569,10 +571,9 @@ private:
     TgPeer m_pendingCallPeer;             // outgoing call waiting for the DH config
     bool m_callStartPending;
     bool m_callAcceptPending;
-    // The user ended an outgoing call before phone.requestCall returned its id. The
-    // next phoneCallWaiting result for it gets discarded instead of being adopted.
-    bool m_callDiscardPending;
-    bool m_callDiscardBusy;
+    // A completed RPC may belong to an earlier call, even to the same user.
+    quint32 m_callGeneration;
+    QList<TlObject> m_earlyCallUpdates;
 };
 
 #endif // TELEGRAMSESSION_H

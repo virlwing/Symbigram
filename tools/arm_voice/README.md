@@ -115,11 +115,32 @@ ends on proxy failure. Choose Direct and Save to disable the proxy.
    The test session normally closes with zero packets. A call should show
    sent and received packets when its session closes.
 4. Ctrl+C stops the helper. On restart it generates a new password, so
-   update the phone before the next call. SOCKS5 username/password travels
-   in clear text on the SOCKS5 link. At-rest encryption does not protect
-   this network hop. Never reuse an
-   account password. The helper allows only the selected client's IP,
-   UDP to public IPv4 destinations, and replies from contacted endpoints.
+   update the phone before the next call. Use the new username `x6-pair`
+   and the 32-character temporary code. Update the helper and app together.
+   The helper allows only the selected client's IP, UDP to public IPv4
+   destinations, and replies from contacted endpoints.
+
+The helper uses private SOCKS5 method 0x80. Fresh 32-byte challenges from
+each side and HMAC-SHA256 authenticate the client and the UDP relay reply.
+The pairing code stays off the wire. This authenticates the association,
+but the SOCKS headers still expose routing information. Standard password
+authentication is limited to `127.0.0.1` on both voice and chat connections.
+Remote passwordless SOCKS5 and MTProto for chat remain available.
+
+### Account storage
+
+Session and secret-chat records use ChaCha20-Poly1305 with distinct record
+labels. `account-v1.key` lives under the app's private SID directory on C.
+Keep this key and the app data together when backing up the emulator.
+The SIS signing identity is independent of the account key. A full copy
+of the emulator profile can include both the encrypted data and its key.
+
+The first successful launch upgrades a valid legacy save in place. The
+app writes encrypted data to a temporary file, flushes it, then replaces
+the original. On Symbian, an interrupted rename leaves a `.previous`
+file that is restored on startup when the main file is missing. Failed
+authentication blocks reconnection to avoid overwriting the saved login.
+Check free space before migration. Older backups can contain plaintext.
 
 ### Saved proxy credentials
 
@@ -133,10 +154,10 @@ cannot decrypt the credentials. A copy of the whole profile includes the key.
 
 To test on EKA2L1, substitute `tools/arm_voice/proxyvault_smoke.cpp` for
 `src/s60/main_s60.cpp` in a private diagnostic build. Install the diagnostic
-and launch it twice. The test uses a separate INI file and synthetic values.
+and launch it twice. The test uses a separate INI file and synthetic account records.
 Check `C:/sg-vault-test.txt` for PASS 2/2, then reinstall the normal signed
 SIS. The diagnostic tests legacy upgrades, non-ASCII passwords, tamper
-rejection, changed hosts, fresh nonces, removal and cross-process reads.
+rejection, changed hosts, fresh nonces, removal, recovery after interrupted replacement and cross-process reads.
 
 ### Local regression checks
 
@@ -144,8 +165,8 @@ Run `python3 -B tools/test_call_proxy.py` for the helper protocol tests.
 For the S60 loopback test, use a disposable source copy with
 `tools/arm_voice/callproxy_smoke.cpp` in place of `src/s60/main_s60.cpp`.
 Rebuild, install on the emulator and run once. Check C:/sgptest.txt for
-PASS, then reinstall the normal build. This exercises native TCP, password
-authentication, wildcard relay resolution, SOCKS5 UDP framing, fragment
+PASS, then reinstall the normal build. This exercises native TCP, paired
+authentication, rejection of remote plaintext credentials, wildcard relay resolution, SOCKS5 UDP framing, fragment
 rejection, and shutdown without direct fallback. It never calls a contact.
 
 ## X6 voice performance simulation

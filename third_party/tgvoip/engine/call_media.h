@@ -31,6 +31,9 @@ extern "C" {
 #endif
 
 #define CALL_MEDIA_ARENA_BYTES        (128u * 1024u)
+#define CALL_MEDIA_SETUP_MS           35000u
+#define CALL_MEDIA_IDLE_MS            20000u
+#define CALL_MEDIA_SPEAKER_STALL_MS   3000u
 #define CALL_MEDIA_SAMPLE_RATE        16000u
 #define CALL_MEDIA_FRAME_SAMPLES      320u
 #define CALL_MEDIA_MAX_DTLS_QUEUE     16u
@@ -121,6 +124,8 @@ typedef struct call_media {
     hal_u32 frames_sent;
     hal_u32 frames_played;
     hal_u32 next_playout_ms;
+    hal_u32 setup_ms, last_peer_ms, speaker_wait_ms;
+    int setup_started, speaker_waiting, audio_error;
     hal_u32 rtp_received;
     hal_u32 rtp_drops;
     hal_u32 rtp_other_stream;

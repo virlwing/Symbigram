@@ -66,6 +66,7 @@ public:
         TRAP(err, reinterpret_cast<Init>(library.Lookup(InitializeL))(device, this, recording));
         if (err) close();
     }
+    bool active() const { return running; }
     void close() {
         running = false;
         if (!device) return;

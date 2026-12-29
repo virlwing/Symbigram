@@ -8,8 +8,7 @@ There is also a separate **Nokia X6-00 / S60 5th Edition** target in
 `SymbigramS60.pro`. It uses the same Telegram core but a lightweight
 Discofi-style Qt Widgets frontend, so it builds for the S60v5 Qt 4.7.3 kit
 without Qt Quick. The X6 target provides phone-number sign-in,
-chats, messages, settings and incoming/outgoing call controls; call audio is
-not wired yet.
+chats, messages, settings and incoming/outgoing call controls; voice uses the C89 media engine with Opus audio and encrypted RTP.
 
 The S60v5 frontend's visual language is inspired by
 [Discofi](https://github.com/gtrxAC/Discofi) by gtrxAC (MIT); it is a Qt Widgets
@@ -17,7 +16,7 @@ implementation, not a port of Discofi's J2ME code.
 
 By default Symbigram connects directly to Telegram over MTProto 2.0.
 On S60v5, tap **Proxy** before entering a phone number or open **Settings →
-Connection and proxy**. Choose SOCKS5 (optional username and password) or
+Connection and proxy**. Choose SOCKS5 (standard passwords only on loopback) or
 MTProto (hex or base64url secret), enter a hostname or IPv4 address and port,
 then tap **Save**. Tap a field to target it with the on-screen keys. Select
 **Direct** and save to disable the proxy while retaining the saved details.
@@ -27,6 +26,8 @@ and encrypts them on disk. Opening the updated app migrates saved credentials.
 The host, port and username remain visible. Protect the whole emulator profile,
 since it contains both the app’s private key file and its settings. Old backups
 may still contain plaintext. Settings → Call proxy controls voice separately.
+Use the [updated Mac helper](tools/arm_voice/README.md#use-the-mac-as-the-proxy)
+for pairing over trusted Wi-Fi.
 A registered Telegram API ID and hash are still required.
 
 Symbigram needs no server of its own. The authorisation key is generated on the phone by Diffie-Hellman and never leaves it.
@@ -124,9 +125,9 @@ Translations: `lupdate -extensions qml,cpp,h -no-obsolete src qml -ts translatio
 
 ## Notes
 
-- The session (the auth key, the datacenter, the update position) is `session.dat` in the
-  app's data folder. It is a credential: whoever holds it is signed in until the session is
-  ended from Telegram's Devices list or by signing out here.
+- The app encrypts `session.dat` and `secretchats.dat` on disk. Keep the account
+  storage key and these files together in a protected backup. See the
+  [migration notes](tools/arm_voice/README.md#account-storage).
 - A 2048-bit modular exponentiation takes ~50 ms on a PC and a good deal longer on the phone;
   the handshake (once per datacenter) and the SRP proof run in worker threads.
 - Telegram's servers are reached over plain TCP on port 443 (MTProto is its own encryption);

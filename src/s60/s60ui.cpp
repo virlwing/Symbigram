@@ -1594,7 +1594,7 @@ bool S60Ui::readVoiceProxy(CallProxySettings &c)
     c.user = m_proxyFields[2]->text();
     c.password = m_proxyFields[3]->text();
     if (!c.enabled) return true;
-    QString error = m_app->proxyValidationError(c.host, c.port, c.user, c.password, false, QString());
+    QString error = m_app->proxyValidationError(c.host, c.port, c.user, c.password, false, QString(), true);
     if (error.isEmpty() && !c.user.isEmpty() && c.password.isEmpty())
         error = tr("Enter both username and password, or leave both blank.");
     if (error.isEmpty()) return true;

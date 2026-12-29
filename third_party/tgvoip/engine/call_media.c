@@ -351,7 +351,10 @@ static int start_media(call_media *m)
     if (m->media_started) return HAL_OK;
     if (!m->dtls_done || !m->negotiated) return HAL_OK;
     rc = export_keys(m);
-    if (rc != HAL_OK) return rc;
+    if (rc != HAL_OK) {
+        m->audio_error = 1;
+        return fail(m, rc);
+    }
     rc = voip_opus_encoder_create(&m->encoder, CALL_MEDIA_SAMPLE_RATE, 20000u);
     if (rc != HAL_OK) return fail(m, rc);
     rc = voip_opus_decoder_create(&m->decoder, CALL_MEDIA_SAMPLE_RATE);
@@ -370,6 +373,7 @@ static int start_media(call_media *m)
         m->rtp_ts = 0u;
     m->rtcp.next = m->io.now_ms(m->io.ctx) + 100u;
     m->next_playout_ms = m->io.now_ms(m->io.ctx) + VOIP_OPUS_FRAME_MS;
+    m->last_peer_ms = m->io.now_ms(m->io.ctx);
     m->media_started = 1;
     emit_event(m, CALL_MEDIA_EVENT_MEDIA_ACTIVE, 0);
     return HAL_OK;
@@ -451,7 +455,8 @@ static void handle_rtp(call_media *m, const hal_u8 *packet, hal_size len)
     }
     seq = get_be16(plain + 2u);
     ts = get_be32(plain + 4u);
-    voice_note_rtp(&m->rtcp, seq, ts, m->io.now_ms(m->io.ctx));
+    m->last_peer_ms = m->io.now_ms(m->io.ctx);
+    voice_note_rtp(&m->rtcp, seq, ts, m->last_peer_ms);
     rc = voip_jitter_push(m->jitter, seq, ts, plain + header_len,
                           payload_len - header_len);
     if (rc == HAL_OK) m->rtp_received++;
@@ -552,7 +557,10 @@ static int send_audio_frame(call_media *m)
 
     rc = m->io.audio_mic_read(m->io.ctx, pcm);
     if (rc == HAL_ERR_AGAIN) return HAL_OK;
-    if (rc != HAL_OK) return rc;
+    if (rc != HAL_OK) {
+        m->audio_error = 1;
+        return fail(m, rc);
+    }
     rc = voip_opus_encode(m->encoder, pcm, CALL_MEDIA_FRAME_SAMPLES,
                           opus, sizeof(opus), &opus_len);
     if (rc != HAL_OK) return fail(m, rc);
@@ -592,7 +600,21 @@ static int play_audio_frame(call_media *m)
     rc = voip_jitter_tick(m->jitter, pcm, &played);
     if (rc != HAL_OK) return fail(m, rc);
     rc = m->io.audio_spk_write(m->io.ctx, pcm);
-    if (rc == HAL_OK) m->frames_played++;
+    if (rc == HAL_ERR_AGAIN) {
+        hal_u32 now = m->io.now_ms(m->io.ctx);
+        if (!m->speaker_waiting) {
+            m->speaker_waiting = 1;
+            m->speaker_wait_ms = now;
+        }
+        if (now - m->speaker_wait_ms < CALL_MEDIA_SPEAKER_STALL_MS) return HAL_OK;
+        rc = HAL_ERR_IO;
+    }
+    if (rc != HAL_OK) {
+        m->audio_error = 2;
+        return fail(m, rc);
+    }
+    m->speaker_waiting = 0;
+    m->frames_played++;
     return HAL_OK;
 }
 
@@ -689,6 +711,10 @@ int call_media_start(call_media *m)
 {
     if (m == NULL || !m->initialized) return HAL_ERR_INVAL;
     if (m->failed) return m->failed_rc;
+    if (!m->setup_started) {
+        m->setup_started = 1;
+        m->setup_ms = m->io.now_ms(m->io.ctx);
+    }
     return call_controller_start(&m->ctrl);
 }
 
@@ -711,6 +737,8 @@ int call_media_tick(call_media *m, hal_u32 now_ms)
     if (m == NULL || !m->initialized) return HAL_ERR_INVAL;
     if (m->failed) return m->failed_rc;
 
+    if (m->setup_started && !m->media_started &&
+        now_ms - m->setup_ms >= CALL_MEDIA_SETUP_MS) return fail(m, HAL_ERR_TIMEOUT);
     rc = apply_pending(m);
     if (rc != HAL_OK) return rc;
     if (!m->relay_only && m->gather_enabled && !m->gather_done && m->gather_attempts < 2u
@@ -757,6 +785,10 @@ int call_media_tick(call_media *m, hal_u32 now_ms)
     rc = poll_dtls(m);
     if (rc != HAL_OK) return rc;
     if (m->media_started) {
+        /* Only authenticated peer audio or control reports count. Timers
+         * can tick while drain_udp runs, so sample the same clock again. */
+        if (m->io.now_ms(m->io.ctx) - m->last_peer_ms >= CALL_MEDIA_IDLE_MS)
+            return fail(m, HAL_ERR_TIMEOUT);
         rc = send_audio_frame(m);
         if (rc != HAL_OK) return rc;
         rc = voice_send_rtcp(m, now_ms, sender_for(active_route(m)));

@@ -132,6 +132,11 @@ void MtprotoTransport::connectToHost(const QString &host, int port, int dcId)
         return;
     }
     m_useProxy = (m_proxy.type() == QNetworkProxy::Socks5Proxy && !m_proxy.hostName().isEmpty());
+    if (m_useProxy && (!m_proxy.user().isEmpty() || !m_proxy.password().isEmpty())
+        && m_proxy.hostName() != QLatin1String("127.0.0.1")) {
+        fail(tr("Remote SOCKS5 passwords are unsafe. Use MTProto or a local tunnel."));
+        return;
+    }
     m_socks = SocksNone;
     m_connectMs = -1;
     m_firstByteLogged = false;
@@ -447,8 +452,7 @@ void MtprotoTransport::sendSocksGreeting()
 {
     QByteArray g;
     g.append(char(0x05));
-    if (!m_proxy.user().isEmpty()) g.append(char(2)).append(char(0x00)).append(char(0x02));   // no-auth or user/pass
-    else g.append(char(1)).append(char(0x00));                                                 // no-auth only
+    g.append(char(1)).append(char(m_proxy.user().isEmpty() ? 0 : 2));
     m_socks = SocksMethod;
     socketWrite(g);
 }
@@ -488,6 +492,10 @@ void MtprotoTransport::processSocks()
         if (m_socks == SocksMethod) {
             if (m_inbuf.size() < 2) return;
             const uchar method = uchar(m_inbuf.at(1));
+            if (m_inbuf.at(0) != 5 || method != (m_proxy.user().isEmpty() ? 0 : 2)) {
+                fail(tr("Unexpected SOCKS5 authentication method."));
+                return;
+            }
             m_inbuf.remove(0, 2);
             if (method == 0x02) sendSocksAuth();
             else if (method == 0x00) sendSocksConnect();

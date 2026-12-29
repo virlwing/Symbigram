@@ -11,9 +11,8 @@ VERSION = 1.0.162
 
 QT += core gui network
 
+DEFINES += SGM_S60V5
 include(core.pri)
-HEADERS += src/core/proxyvault.h
-SOURCES += src/core/proxyvault.cpp
 
 INCLUDEPATH += src/app src/s60
 
@@ -67,7 +66,7 @@ SOURCES += \
 # the plain-text message delegate.
 RESOURCES += translations.qrc
 
-DEFINES += APP_VERSION=$$VERSION SGM_S60V5
+DEFINES += APP_VERSION=$$VERSION
 
 symbian {
     TARGET.UID3 = 0xE4B1C2D3

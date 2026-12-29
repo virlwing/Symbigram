@@ -1,5 +1,6 @@
 // Copyright (C) 2026 - GPL-3.0-or-later, see LICENSE.
 #include "callproxy.h"
+#include "crypto.h"
 #include "proxyvault.h"
 #include <QSettings>
 #include <QHostAddress>
@@ -27,7 +28,7 @@ bool CallProxySettings::save() const
 }
 
 CallProxy::CallProxy(QObject *parent)
-    : QObject(parent), tcp(0), state(Idle), started(0)
+    : QObject(parent), tcp(0), state(Idle), started(0), method(0)
 {
     memset(&relay, 0, sizeof(relay));
 }
@@ -49,6 +50,21 @@ void CallProxy::open(const CallProxySettings &config)
         fail(tr("Invalid call proxy settings."));
         return;
     }
+    // 0x80 is private to the paired Mac helper. Never offer RFC 1929
+    // credentials to a remote endpoint, even with settings from older builds.
+    if (user == "x6-pair") {
+        if (password.size() != 32 || QByteArray::fromHex(password).toHex() != password) {
+            fail(tr("Enter the new Mac helper pairing code."));
+            return;
+        }
+        method = 0x80;
+    } else if (!user.isEmpty()) {
+        if (config.host != QLatin1String("127.0.0.1")) {
+            fail(tr("Remote SOCKS5 passwords are unsafe. Use the updated Mac helper."));
+            return;
+        }
+        method = 2;
+    }
     state = Connecting;
     started = hal_now_ms();
     tcp = new S60Stream<CallProxy>(*this);
@@ -64,6 +80,8 @@ void CallProxy::poll()
 void CallProxy::fail(const QString &why)
 {
     if (state == Failed) return;
+    password.clear();
+    pairing.clear();
     failure = why;
     state = Failed;
     if (tcp) tcp->abort();
@@ -75,7 +93,7 @@ void CallProxy::onConnected()
 {
     state = Method;
     // Offer exactly the configured authentication method.
-    tcp->write(QByteArray("\x05\x01", 2) + char(user.isEmpty() ? 0 : 2));
+    tcp->write(QByteArray("\x05\x01", 2) + char(method));
 }
 
 void CallProxy::associate()
@@ -91,12 +109,13 @@ void CallProxy::onReadyRead()
     const QString invalid = tr("Invalid SOCKS5 reply.");
     if (state == Ready || input.size() > 512) { fail(invalid); return; }
     if (state == Method && input.size() >= 2) {
-        if (uchar(input.at(0)) != 5 || uchar(input.at(1)) != (user.isEmpty() ? 0 : 2)) {
+        if (uchar(input.at(0)) != 5 || uchar(input.at(1)) != method) {
             fail(tr("SOCKS5 authentication method refused."));
             return;
         }
         input.remove(0, 2);
-        if (user.isEmpty()) associate();
+        if (method == 0x80) state = Challenge;
+        else if (method == 0) associate();
         else {
             state = Auth;
             tcp->write(QByteArray(1, char(1)) + char(user.size()) + user +
@@ -104,6 +123,15 @@ void CallProxy::onReadyRead()
             user.clear();
             password.clear();
         }
+    }
+    if (state == Challenge && input.size() >= 32) {
+        QByteArray nonce;
+        try { nonce = Crypto::randomBytes(32); }
+        catch (...) { fail(tr("Cannot start secure proxy login.")); return; }
+        pairing = input.left(32) + nonce;
+        input.remove(0, 32);
+        state = Auth;
+        tcp->write(nonce + Crypto::hmacSha256(password, "Symbigram client v1" + pairing));
     }
     if (state == Auth && input.size() >= 2) {
         if (uchar(input.at(0)) != 1 || input.at(1) != 0) {
@@ -117,8 +145,18 @@ void CallProxy::onReadyRead()
     if (uchar(input.at(0)) != 5 || input.at(2) != 0) { fail(invalid); return; }
     if (input.at(1) != 0) { fail(tr("SOCKS5 UDP refused (%1).").arg(int(uchar(input.at(1))))); return; }
     if (input.at(3) != 1) { fail(tr("Call proxy needs an IPv4 UDP relay.")); return; }
-    if (input.size() < 10) return;
-    if (input.size() != 10) { fail(invalid); return; }
+    const int length = method == 0x80 ? 42 : 10;
+    if (input.size() < length) return;
+    if (input.size() != length) { fail(invalid); return; }
+    if (method == 0x80) {
+        const QByteArray proof = Crypto::hmacSha256(password, "Symbigram relay v1" + pairing + input.left(10));
+        password.clear();
+        pairing.clear();
+        if (!Crypto::constantTimeEquals(input.mid(10), proof)) {
+            fail(tr("Call proxy verification failed."));
+            return;
+        }
+    }
     relay.family = HAL_ADDR_IPV4;
     relay.port = (uchar(input.at(8)) << 8) | uchar(input.at(9));
     memcpy(relay.ip, input.constData() + 4, 4);

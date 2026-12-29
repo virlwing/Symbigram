@@ -106,10 +106,16 @@ int voip_jitter_push(voip_jitter *jb, hal_u16 rtp_seq, hal_u32 rtp_timestamp,
     }
 
     (void)rtp_timestamp;
-    /* A gap longer than the entire window must not silence the rest of
-     * the call once all earlier packets have drained. */
-    if (jb->initialized && !jb->buffered &&
+    /* A partial prefill cannot drain until playback starts. Resync if the
+     * new packet is beyond its entire window, including across seq wrap. */
+    if (jb->initialized && (!jb->buffered || !jb->started) &&
         seq_delta(rtp_seq, jb->next_seq) >= (hal_s16)jb->capacity) {
+        if (jb->buffered) {
+            for (idx = 0; idx < VOIP_JITTER_MAX_FRAMES; ++idx)
+                jb->slots[idx].present = HAL_FALSE;
+            jb->drop_count += jb->buffered;
+            jb->buffered = jb->queued_samples = 0u;
+        }
         jb->initialized = HAL_FALSE;
         jb->started = HAL_FALSE;
         jb->last_samples = 0u;

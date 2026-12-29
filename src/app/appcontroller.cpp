@@ -902,7 +902,7 @@ QByteArray AppController::decodeProxySecret(const QString &text)
 }
 
 QString AppController::proxyValidationError(const QString &host, const QString &port,
-        const QString &user, const QString &pass, bool mt, const QString &secret) const
+        const QString &user, const QString &pass, bool mt, const QString &secret, bool voice) const
 {
     const QString invalid = tr("Enter an IPv4 address or hostname without a port.");
     if (host.isEmpty() || host.size() > 253) return invalid;
@@ -924,6 +924,13 @@ QString AppController::proxyValidationError(const QString &host, const QString &
                 || (raw.size() > 17 && uchar(raw[0]) == 0xee)))
             return tr("Enter a valid MTProto secret.");
     } else {
+        if (voice && user == QLatin1String("x6-pair")) {
+            if (!QRegExp(QLatin1String("[0-9a-f]{32}")).exactMatch(pass))
+                return tr("Enter the new Mac helper pairing code.");
+        } else if ((!user.isEmpty() || !pass.isEmpty()) && host != QLatin1String("127.0.0.1")) {
+            return voice ? tr("Use the updated Mac helper or a passwordless SOCKS5 proxy.")
+                         : tr("Remote SOCKS5 passwords are unsafe. Use MTProto or a local tunnel.");
+        }
         if (user.isEmpty() && !pass.isEmpty()) return tr("Enter a username for this password.");
         if (user.toUtf8().size() > 255 || pass.toUtf8().size() > 255)
             return tr("Username and password must each fit in 255 bytes.");
@@ -934,6 +941,10 @@ QString AppController::proxyValidationError(const QString &host, const QString &
 bool AppController::saveProxy(bool enabled, const QString &host, const QString &port, const QString &user,
                              const QString &pass, int kind, const QString &secret)
 {
+    if (enabled && kind == 0) {
+        const QString error = proxyValidationError(host.trimmed(), port.trimmed(), user, pass, false, QString());
+        if (!error.isEmpty()) { setNotice(error); return false; }
+    }
     const QString value = kind == 1 ? secret.trimmed() : pass;
     if (!ProxyVault::save(m_settings, ProxyVault::Chat, enabled, host.trimmed(),
                           port.trimmed(), kind == 1 ? QString() : user, kind, value)) {
@@ -1092,6 +1103,11 @@ QString AppController::effectiveLanguage(const QSettings &settings)
 
 void AppController::start()
 {
+    if (m_session->storageBlocked()) {
+        setState(QLatin1String("login"));
+        onLoginError(tr("Cannot open account. Check free space or restore app data with its private key."));
+        return;
+    }
 #ifdef SGM_S60V5
     // Phone login needs no QR token. Native Symbian sockets select the
     // access point without starting Qt's connection monitor.

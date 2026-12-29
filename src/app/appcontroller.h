@@ -214,7 +214,7 @@ public:
     static QByteArray decodeProxySecret(const QString &text);
 
     QString proxyValidationError(const QString &host, const QString &port, const QString &user,
-                                 const QString &pass, bool mt, const QString &secret) const;
+                                 const QString &pass, bool mt, const QString &secret, bool voice = false) const;
     QString myName() const;
     QString mySubtitle() const;
     ChatsModel *chats() const { return m_chats; }
