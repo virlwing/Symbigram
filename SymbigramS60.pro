@@ -15,6 +15,14 @@ include(core.pri)
 
 INCLUDEPATH += src/app src/s60
 
+# Strict-C89 call/media engine and its pinned mbedtls 3.6.8 dependency.
+include(tgvoip.pri)
+
+# Use the C89 call_control backend for the encrypted signaling channel on S60.
+# The desktop/CLI targets keep the original callsignaling.cpp.
+SOURCES -= $$PWD/src/core/callsignaling.cpp
+SOURCES += src/core/callsignaling_s60.cpp
+
 HEADERS += \
     src/s60/s60ui.h \
     src/app/appcontroller.h \
@@ -44,7 +52,8 @@ SOURCES += \
     src/app/mediacache.cpp \
     src/app/voiceplayer.cpp \
     src/app/voicerecorder.cpp \
-    src/app/piglernotifier.cpp
+    src/app/piglernotifier.cpp \
+    src/symbian/halsymbian.cpp
 
 # The built-in translations; no QML resources and no emoji-rich-text artwork are needed by
 # the plain-text message delegate.
@@ -59,6 +68,7 @@ symbian {
     TARGET.EPOCHEAPSIZE = 0x020000 0x4000000
     TARGET.EPOCSTACKSIZE = 0x14000
     ICON = icon.svg
+
 
     # The standard notifier (tone/vibration/global query) and the address book, media and
     # device libraries.  Pigler and the Belle-only discreet-popup APIs are not compiled here.

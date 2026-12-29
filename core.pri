@@ -57,7 +57,7 @@ SOURCES += \
     $$PWD/src/core/secretschema_data.cpp \
     $$PWD/src/core/bigint.cpp \
     $$PWD/src/core/sha2.cpp \
-    $$PWD/src/core/aes.cpp \
+    $$PWD/src/core/aesctr.cpp \
     $$PWD/src/core/random.cpp \
     $$PWD/src/core/inflate.cpp \
     $$PWD/src/core/telegramservers.cpp \

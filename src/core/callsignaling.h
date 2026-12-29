@@ -57,6 +57,9 @@ private:
     QSet<quint32> m_seen;
     QList<quint32> m_seenOrder;
     QList<quint32> m_toAck;
+#ifdef SGM_S60V5
+    void *m_engine;   // call_control*, used by the S60 C89 engine backend
+#endif
 };
 
 #endif // CALLSIGNALING_H

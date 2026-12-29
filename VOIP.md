@@ -1,9 +1,9 @@
 # Voice-call and S60v5 port status
 
 This tree is based on Symbigram upstream `ff60a9e` and adds call signaling plus a second,
-S60 5th Edition frontend for the Nokia X6-00. The C89 media-engine prototype kept alongside
-the development tree is **not part of this repository and is not linked**. This document
-records what is actually in this tree.
+S60 5th Edition frontend for the Nokia X6-00. The C89 media engine is vendored under
+`third_party/tgvoip/` and is compiled and linked into the S60 target; its media loop is not
+yet driven by the app. This document records what is actually in this tree.
 
 ## Implemented
 
@@ -31,7 +31,10 @@ records what is actually in this tree.
   `msg_key` verification and bounded replay memory. The session creates it
   from the 256-byte call key once the fingerprint checks pass, decrypts and
   acknowledges `updatePhoneCallSignalingData`, and exposes
-  `sendCallSignalingData(payload)` for the future media layer.
+  `sendCallSignalingData(payload)` for the future media layer. The S60 target compiles
+  `src/core/callsignaling_s60.cpp` instead: its backend is the C89 `call_control` module
+  (AES-CTR, sequence, replay window, explicit ACKs), while desktop/CLI keep the original
+  C++ implementation.
 - `src/app/appcontroller.*` - shared call properties and actions used by both
   frontends, background incoming-call alert, and a bounded S60 startup fallback
   for environments where Qt's Symbian network-session open never completes.
@@ -56,8 +59,12 @@ records what is actually in this tree.
   control channel, the V2 InitialSetup/Candidates/NegotiateChannels setup
   controller, ICE candidate/STUN Binding message codecs and a minimal
   host-candidate ICE agent, with a two-endpoint V2-to-ICE-to-DTLS integration
-  test. It has a host test suite but is not linked into either Symbigram target
-  yet.
+  test. It has a host test suite and is now linked into the S60 target; the QML/CLI
+  targets do not link it. `src/symbian/halsymbian.cpp` supplies the Symbian HAL pieces
+  the engine needs: secure RNG, monotonic time, the fixed arena, IPv4 local addresses and
+  UDP over `QUdpSocket`, plus 20 ms mono microphone/speaker rings over MDA audio streams
+  (16 kHz or 8 kHz, preallocated, no per-frame heap use). TCP and TLS remain explicit
+  `HAL_ERR_UNSUPPORTED` stubs. No call loop drives UDP or audio yet.
 
 The call protocol is audio-only: the video flag is zero in `requestCall` and
 `discardCall`. Advertised layers 65..92 are the tgcalls V2 range.
@@ -70,7 +77,19 @@ The call protocol is audio-only: the video flag is zero in `requestCall` and
   discardCall wire format) and 12 **call signaling** checks against gotd/td
   v0.180.0 fixtures.
 - The original Qt 4.7.4/QML GUI target still compiles and links.
-- `SymbigramS60.pro` compiles and links with the Qt 4.7.3 S60v5 GCCE kit.
+- The S60 target compiles and links with the Qt 4.7.3 S60v5 GCCE kit, including the
+  vendored C89 engine, mbedtls 3.6.8 and the Symbian HAL. The final GCCE `UREL` link
+  returned 0; the link includes call_crypto, call_control, call_controller, call_signaling,
+  ice_stun, ice_agent, dtls_srtp, srtp, opus_codec, voip_jitter, halsymbian and the mbedtls
+  SSL/crypto objects.
+- S60-specific toolchain work: the vendored mbedtls has 85 C99 for-loop declarations
+  rewritten to C89, uses no variadic diagnostic macros, and disables TLS 1.3/PSA/network/
+  filesystem/platform-entropy modules it does not need. It supplies `mbedtls_ms_time` and
+  `mbedtls_platform_zeroize` from the HAL. `third_party/tgvoip/engine/hal.h` forwards to the
+  VoIP HAL because the Symbian SDK also ships an unrelated `epoc32/include/hal.h`; the
+  app-side AES source was renamed `src/core/aesctr.cpp` so it no longer collides with
+  mbedtls `aes.c` as `aes.o`. All 80 active mbedtls sources also passed a cpp.exe
+  preflight under the project include paths before the link.
 - The vendored C89 engine's host suite passes 12/12 tests / 404 checks, including
   52 checks for tgcalls V2 InitialSetup, Candidates, MediaState and
   NegotiateChannels JSON, 46 for the stateful control channel (gotd-exact
@@ -96,13 +115,16 @@ The call protocol is audio-only: the video flag is zero in `requestCall` and
 
 ## Not implemented yet
 
-1. **Media transport.** The prototype engine proves call crypto, DTLS-SRTP,
-   SRTP, fixed-point Opus and a jitter buffer, but it is not linked here.
-   ICE/STUN, ReflectorPort/TURN connectivity, the JSON signaling-body layer,
-   an RTP/RTCP call loop and the Symbian HAL are still absent.
-2. **Call audio I/O.** No microphone/earpiece routing, mute, AEC, proximity
-   handling, or interruption/background behavior. The S60 call screen says
-   explicitly that only call signaling is connected.
+1. **Media transport bridge.** The engine and HAL are linked, but there is no C++
+   `CallMedia` session driving them. The controller/ICE/DTLS-SRTP/Opus path is proven
+   only by the host tests and the in-memory two-endpoint call test; an RTP/RTCP call
+   loop and per-call certificate identity are still to be written. TURN and Telegram
+   ReflectorPort are not implemented, and IPv4 host candidates are the only ICE
+   candidates the engine can gather.
+2. **Call audio I/O.** The Symbian HAL has preallocated 20 ms microphone/speaker
+   rings, but no media loop has exercised them. There is no microphone/earpiece route,
+   mute, AEC, proximity handling, or interruption/background behavior. The S60 call
+   screen says explicitly that only call signaling is connected.
 3. **S60 UI feature coverage.** Message bodies are plain text with media
    labels; attachments, rich text/links, emoji artwork and media playback are
    not rendered. QR login is not exposed on S60; the app uses phone login.
@@ -112,9 +134,10 @@ The call protocol is audio-only: the video flag is zero in `requestCall` and
 
 ## Next sensible steps
 
-- Add the InitialSetup/Candidates/NegotiateChannels JSON layer and
-  ICE/ReflectorPort/media loop on top of `CallSignaling`, then a Symbian HAL
-  for audio and sockets.
+- Add the `CallMedia` bridge that owns a per-call certificate, local candidates,
+  the controller, ICE, DTLS/SRTP, RTP/RTCP and the 20 ms Opus loop, and connect it
+  to `TelegramSession` and the already-linked HAL. Then add TURN/ReflectorPort
+  connectivity.
 - Exercise the S60 frontend on a real X6 or an emulator with working S60v5
   virtual-keyboard support, then measure memory against the 128 MB device.
 - Render attachments and rich message text in the S60 delegates.

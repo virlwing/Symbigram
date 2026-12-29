@@ -1,0 +1,668 @@
+// Symbigram S60 - Symbian HAL backing for the C89 VoIP engine.
+// Copyright (C) 2026 - GPL-3.0-or-later, see LICENSE.
+//
+// This file implements the HAL for the present engine: secure random, the
+// monotonic clock, the fixed arena, IPv4 local-address enumeration and UDP
+// over QUdpSocket (sharing the QNetworkSession the rest of the app opens).
+// The 20 ms PCM microphone/speaker rings use CMdaAudioInputStream and
+// CMdaAudioOutputStream with preallocated frames.  TCP and TLS are still
+// explicit HAL_ERR_UNSUPPORTED stubs; no call media loop or C++ bridge drives
+// the HAL yet.
+// Symbian's SDK also has an unrelated epoc32/include/hal.h; use the engine
+// HAL explicitly so the quoted include cannot pick up the SDK header.
+#include "../../third_party/tgvoip/hal.h"
+#include "crypto.h"
+
+#include <e32std.h>
+#include <QtGlobal>
+#include <QUdpSocket>
+#include <QNetworkInterface>
+#include <QHostAddress>
+#include <mbedtls/platform_time.h>
+#include <mbedtls/platform_util.h>
+#include <mdaaudioinputstream.h>
+#include <mdaaudiooutputstream.h>
+#include <mda/common/audio.h>
+#include <string.h>
+
+namespace
+{
+struct HalBlock
+{
+    HalBlock *next;
+    hal_size size;
+    int free;
+};
+}
+
+struct hal_arena
+{
+    HalBlock *head;
+    hal_u8 *storage;
+    hal_size bytes;
+};
+
+struct hal_udp
+{
+    QUdpSocket *socket;
+};
+
+namespace
+{
+const int HalAudioMaxFrameBytes = 640;   // 16 kHz, mono, 16-bit, 20 ms
+}
+
+// hal_audio is the C handle, but its implementation is the two MDA callbacks
+// and the preallocated 20 ms rings.  The rings are allocated only in open;
+// the per-frame paths copy to/from them without touching the heap.
+struct hal_audio : public MMdaAudioInputStreamCallback,
+                   public MMdaAudioOutputStreamCallback
+{
+    hal_u32 rate;
+    hal_u32 frame_samples;
+    hal_u32 frame_bytes;
+    hal_u32 mic_cap;
+    hal_u32 spk_cap;
+    hal_s16 *mic_ring;
+    hal_s16 *spk_ring;
+    hal_u32 mic_head;
+    hal_u32 mic_count;
+    hal_u32 spk_head;
+    hal_u32 spk_count;
+    CMdaAudioInputStream *mic;
+    CMdaAudioOutputStream *spk;
+    hal_u8 mic_storage[HalAudioMaxFrameBytes];
+    hal_u8 spk_storage[HalAudioMaxFrameBytes];
+    TPtr8 mic_buf;
+    TPtr8 spk_buf;
+    bool started;
+    bool mic_ready;
+    bool spk_ready;
+    bool mic_pending;
+    bool spk_pending;
+
+    hal_audio()
+        : rate(0), frame_samples(0), frame_bytes(0), mic_cap(0), spk_cap(0),
+          mic_ring(0), spk_ring(0), mic_head(0), mic_count(0), spk_head(0),
+          spk_count(0), mic(0), spk(0), mic_buf(mic_storage, 0, 0),
+          spk_buf(spk_storage, 0, 0), started(false), mic_ready(false),
+          spk_ready(false), mic_pending(false), spk_pending(false)
+    {
+    }
+
+    ~hal_audio()
+    {
+        delete[] mic_ring;
+        delete[] spk_ring;
+    }
+
+    void issueMicRead()
+    {
+        TInt err = KErrNone;
+        if (!started || mic == 0 || !mic_ready || mic_pending) return;
+        mic_buf.SetLength(0);
+        TRAP(err, mic->ReadL(mic_buf));
+        if (err == KErrNone) mic_pending = true;
+        else mic_ready = false;
+    }
+
+    void pushMic(const TDesC8 &data)
+    {
+        hal_u32 slot;
+        if (data.Length() < TInt(frame_bytes)) return;
+        if (mic_count == mic_cap) {
+            mic_head = (mic_head + 1u) % mic_cap;   // drop the oldest frame
+            mic_count--;
+        }
+        slot = (mic_head + mic_count) % mic_cap;
+        memcpy(mic_ring + slot * frame_samples, data.Ptr(), frame_bytes);
+        mic_count++;
+    }
+
+    void pumpSpk()
+    {
+        TInt err = KErrNone;
+        if (!started || spk == 0 || !spk_ready || spk_pending || spk_count == 0)
+            return;
+        memcpy(spk_storage, spk_ring + spk_head * frame_samples, frame_bytes);
+        spk_head = (spk_head + 1u) % spk_cap;
+        spk_count--;
+        spk_buf.SetLength(TInt(frame_bytes));
+        TRAP(err, spk->WriteL(spk_buf));
+        if (err == KErrNone) spk_pending = true;
+        else spk_ready = false;
+    }
+
+    void MaiscOpenComplete(TInt aError)
+    {
+        if (aError != KErrNone || mic == 0) { mic_ready = false; return; }
+        mic_ready = true;
+        TRAP_IGNORE(mic->SetGain(mic->MaxGain()));
+        issueMicRead();
+    }
+
+    void MaiscBufferCopied(TInt aError, const TDesC8 &aBuffer)
+    {
+        mic_pending = false;
+        if (!started || aError != KErrNone) return;
+        pushMic(aBuffer);
+        issueMicRead();
+    }
+
+    void MaiscRecordComplete(TInt)
+    {
+        mic_pending = false;
+        mic_ready = false;
+    }
+
+    void MaoscOpenComplete(TInt aError)
+    {
+        if (aError != KErrNone || spk == 0) { spk_ready = false; return; }
+        spk_ready = true;
+        TRAP_IGNORE(spk->SetVolume(spk->MaxVolume()));
+        pumpSpk();
+    }
+
+    void MaoscBufferCopied(TInt aError, const TDesC8 &)
+    {
+        spk_pending = false;
+        if (!started) return;
+        if (aError != KErrNone && aError != KErrAbort) { spk_ready = false; return; }
+        pumpSpk();
+    }
+
+    void MaoscPlayComplete(TInt)
+    {
+        spk_pending = false;
+        if (started) pumpSpk();
+    }
+};
+
+namespace
+{
+hal_size blockHeader()
+{
+    return (sizeof(HalBlock) + 7u) & ~hal_size(7u);
+}
+
+hal_size arenaOffset()
+{
+    return (sizeof(hal_arena) + 7u) & ~hal_size(7u);
+}
+}
+
+extern "C" {
+
+// mbedtls uses a monotonic millisecond clock for DTLS retransmission.
+mbedtls_ms_time_t mbedtls_ms_time(void)
+{
+    return (mbedtls_ms_time_t)hal_now_ms();
+}
+
+// Symbian elf2e32 cannot relocate an imported memset symbol from a data
+// function pointer (mbedtls' default secure-zeroize trick), so supply the
+// alternative implementation.  The volatile pointer keeps the loop from being
+// optimised away.
+void mbedtls_platform_zeroize(void *buf, size_t len)
+{
+    volatile unsigned char *p = static_cast<volatile unsigned char *>(buf);
+    while (len != 0u) {
+        *p++ = 0u;
+        len--;
+    }
+}
+
+int hal_random(void *buf, hal_size len)
+{
+    if (buf == 0 && len != 0u) return HAL_ERR_INVAL;
+    if (len == 0u) return HAL_OK;
+    try {
+        const QByteArray bytes = Crypto::randomBytes(int(len));
+        if (bytes.size() != int(len)) return HAL_ERR_IO;
+        memcpy(buf, bytes.constData(), len);
+        return HAL_OK;
+    } catch (...) {
+        return HAL_ERR_IO;
+    }
+}
+
+hal_u32 hal_now_ms(void)
+{
+    // User::TickCount is the millisecond boot tick; it wraps at ~49.7 days,
+    // which is exactly the wrap contract in hal.h.
+    return hal_u32(User::TickCount());
+}
+
+int hal_arena_init(hal_arena **out, void *storage, hal_size bytes)
+{
+    hal_arena *arena;
+    HalBlock *first;
+    hal_size off;
+    hal_size hdr;
+    hal_size available;
+
+    if (out == 0 || storage == 0) return HAL_ERR_INVAL;
+    *out = 0;
+    off = arenaOffset();
+    hdr = blockHeader();
+    if (bytes < off + hdr + 8u) return HAL_ERR_NOMEM;
+
+    arena = static_cast<hal_arena *>(storage);
+    arena->storage = static_cast<hal_u8 *>(storage);
+    arena->bytes = bytes;
+    available = (bytes - off) & ~hal_size(7u);
+    first = reinterpret_cast<HalBlock *>(arena->storage + off);
+    first->next = 0;
+    first->size = available;
+    first->free = 1;
+    arena->head = first;
+    *out = arena;
+    return HAL_OK;
+}
+
+void *hal_arena_alloc(hal_arena *arena, hal_size bytes, hal_size alignment)
+{
+    HalBlock *b;
+    HalBlock *nb;
+    hal_size hdr;
+    hal_size rounded;
+    hal_size total;
+
+    if (arena == 0 || bytes == 0u) return 0;
+    if (alignment == 0u || (alignment & (alignment - 1u)) != 0u || alignment > 8u)
+        return 0;
+    if (bytes > hal_size(-1) - 7u) return 0;
+    rounded = (bytes + 7u) & ~hal_size(7u);
+    hdr = blockHeader();
+    if (rounded > hal_size(-1) - hdr) return 0;
+    total = hdr + rounded;
+
+    for (b = arena->head; b != 0; b = b->next) {
+        if (b->free && b->size >= total) {
+            if (b->size - total >= hdr + 8u) {
+                nb = reinterpret_cast<HalBlock *>(reinterpret_cast<hal_u8 *>(b) + total);
+                nb->next = b->next;
+                nb->size = b->size - total;
+                nb->free = 1;
+                b->next = nb;
+                b->size = total;
+            }
+            b->free = 0;
+            return reinterpret_cast<hal_u8 *>(b) + hdr;
+        }
+    }
+    return 0;
+}
+
+void hal_arena_free(hal_arena *arena, void *ptr)
+{
+    HalBlock *b;
+    HalBlock *prev;
+    HalBlock *cur;
+
+    if (arena == 0 || ptr == 0) return;
+    b = reinterpret_cast<HalBlock *>(reinterpret_cast<hal_u8 *>(ptr) - blockHeader());
+
+    prev = 0;
+    cur = arena->head;
+    while (cur != 0 && cur != b) {
+        prev = cur;
+        cur = cur->next;
+    }
+    if (cur == 0) return;
+
+    b->free = 1;
+    while (b->next != 0 && b->next->free) {
+        b->size += b->next->size;
+        b->next = b->next->next;
+    }
+    if (prev != 0 && prev->free) {
+        prev->size += b->size;
+        prev->next = b->next;
+    }
+}
+
+void hal_arena_reset(hal_arena *arena)
+{
+    hal_size off;
+    hal_size available;
+    HalBlock *first;
+
+    if (arena == 0) return;
+    off = arenaOffset();
+    available = (arena->bytes - off) & ~hal_size(7u);
+    first = reinterpret_cast<HalBlock *>(arena->storage + off);
+    first->next = 0;
+    first->size = available;
+    first->free = 1;
+    arena->head = first;
+}
+
+int hal_local_addrs(hal_addr *out, hal_size capacity, hal_size *count)
+{
+    QList<QHostAddress> addresses;
+    hal_size n = 0u;
+    int i;
+
+    if (count == 0 || (out == 0 && capacity != 0u)) return HAL_ERR_INVAL;
+    *count = 0u;
+    addresses = QNetworkInterface::allAddresses();
+    for (i = 0; i < addresses.size(); ++i) {
+        const QHostAddress a = addresses.at(i);
+        quint32 v;
+        int j;
+        int duplicate = 0;
+
+        if (a.protocol() != QAbstractSocket::IPv4Protocol) continue;
+        v = a.toIPv4Address();
+        if ((v >> 24) == 127u) continue;   // skip loopback
+        if (v == 0u || v == 0xffffffffu) continue;
+        for (j = 0; j < int(n); ++j) {
+            if (out[j].ip[0] == hal_u8(v >> 24) && out[j].ip[1] == hal_u8(v >> 16)
+                && out[j].ip[2] == hal_u8(v >> 8) && out[j].ip[3] == hal_u8(v)) {
+                duplicate = 1;
+                break;
+            }
+        }
+        if (duplicate) continue;
+        if (n < capacity) {
+            memset(&out[n], 0, sizeof(out[n]));
+            out[n].family = HAL_ADDR_IPV4;
+            out[n].port = 0u;
+            out[n].ip[0] = hal_u8(v >> 24);
+            out[n].ip[1] = hal_u8(v >> 16);
+            out[n].ip[2] = hal_u8(v >> 8);
+            out[n].ip[3] = hal_u8(v);
+        }
+        n++;
+    }
+    *count = n;
+    return HAL_OK;
+}
+
+int hal_udp_open(hal_udp **out, hal_u16 local_port)
+{
+    QUdpSocket *socket;
+    hal_udp *handle;
+
+    if (out == 0) return HAL_ERR_INVAL;
+    *out = 0;
+    socket = new QUdpSocket;
+    if (!socket->bind(QHostAddress::Any, local_port)) {
+        delete socket;
+        return HAL_ERR_IO;
+    }
+    handle = new hal_udp;
+    handle->socket = socket;
+    *out = handle;
+    return HAL_OK;
+}
+
+void hal_udp_close(hal_udp *sock)
+{
+    if (sock == 0) return;
+    if (sock->socket != 0) {
+        sock->socket->close();
+        delete sock->socket;
+    }
+    delete sock;
+}
+
+int hal_udp_local_port(const hal_udp *sock, hal_u16 *port)
+{
+    if (sock == 0 || sock->socket == 0 || port == 0) return HAL_ERR_INVAL;
+    *port = hal_u16(sock->socket->localPort());
+    return HAL_OK;
+}
+
+int hal_udp_send(hal_udp *sock, const hal_addr *dst, const void *data, hal_size len)
+{
+    QHostAddress address;
+    quint32 v;
+    qint64 written;
+
+    if (sock == 0 || sock->socket == 0 || dst == 0
+        || (data == 0 && len != 0u))
+        return HAL_ERR_INVAL;
+    if (dst->family != HAL_ADDR_IPV4) return HAL_ERR_UNSUPPORTED;
+    v = (quint32(dst->ip[0]) << 24) | (quint32(dst->ip[1]) << 16)
+      | (quint32(dst->ip[2]) << 8) | quint32(dst->ip[3]);
+    address.setAddress(v);
+    written = sock->socket->writeDatagram(static_cast<const char *>(data),
+                                          qint64(len), address, dst->port);
+    if (written < 0 || written != qint64(len)) return HAL_ERR_IO;
+    return HAL_OK;
+}
+
+int hal_udp_recv(hal_udp *sock, hal_addr *src, void *buf, hal_size cap,
+                 hal_size *len)
+{
+    QHostAddress from;
+    quint16 from_port = 0;
+    qint64 got;
+
+    if (sock == 0 || sock->socket == 0 || src == 0 || buf == 0 || len == 0)
+        return HAL_ERR_INVAL;
+    *len = 0u;
+    if (!sock->socket->hasPendingDatagrams()) return HAL_ERR_AGAIN;
+    got = sock->socket->readDatagram(static_cast<char *>(buf), qint64(cap),
+                                     &from, &from_port);
+    if (got < 0) {
+        return sock->socket->state() == QAbstractSocket::UnconnectedState
+            ? HAL_ERR_AGAIN : HAL_ERR_IO;
+    }
+    memset(src, 0, sizeof(*src));
+    src->port = hal_u16(from_port);
+    if (from.protocol() == QAbstractSocket::IPv4Protocol) {
+        quint32 v = from.toIPv4Address();
+        src->family = HAL_ADDR_IPV4;
+        src->ip[0] = hal_u8(v >> 24);
+        src->ip[1] = hal_u8(v >> 16);
+        src->ip[2] = hal_u8(v >> 8);
+        src->ip[3] = hal_u8(v);
+    } else {
+        Q_IPV6ADDR v6 = from.toIPv6Address();
+        src->family = HAL_ADDR_IPV6;
+        memcpy(src->ip, v6.c, 16u);
+    }
+    *len = hal_size(got);
+    return HAL_OK;
+}
+
+int hal_tcp_open(hal_tcp **out, const char *host, hal_u16 port)
+{
+    Q_UNUSED(host); Q_UNUSED(port);
+    if (out != 0) *out = 0;
+    return HAL_ERR_UNSUPPORTED;
+}
+int hal_tcp_step(hal_tcp *sock) { Q_UNUSED(sock); return HAL_ERR_UNSUPPORTED; }
+int hal_tcp_send(hal_tcp *sock, const void *data, hal_size len, hal_size *sent)
+{
+    Q_UNUSED(sock); Q_UNUSED(data); Q_UNUSED(len);
+    if (sent != 0) *sent = 0u;
+    return HAL_ERR_UNSUPPORTED;
+}
+int hal_tcp_recv(hal_tcp *sock, void *buf, hal_size cap, hal_size *got)
+{
+    Q_UNUSED(sock); Q_UNUSED(buf); Q_UNUSED(cap);
+    if (got != 0) *got = 0u;
+    return HAL_ERR_UNSUPPORTED;
+}
+void hal_tcp_close(hal_tcp *sock) { Q_UNUSED(sock); }
+
+int hal_tls_open(hal_tls **out, const hal_tls_config *cfg)
+{
+    Q_UNUSED(cfg);
+    if (out != 0) *out = 0;
+    return HAL_ERR_UNSUPPORTED;
+}
+int hal_tls_step(hal_tls *tls) { Q_UNUSED(tls); return HAL_ERR_UNSUPPORTED; }
+int hal_tls_send(hal_tls *tls, const void *data, hal_size len, hal_size *sent)
+{
+    Q_UNUSED(tls); Q_UNUSED(data); Q_UNUSED(len);
+    if (sent != 0) *sent = 0u;
+    return HAL_ERR_UNSUPPORTED;
+}
+int hal_tls_recv(hal_tls *tls, void *buf, hal_size cap, hal_size *got)
+{
+    Q_UNUSED(tls); Q_UNUSED(buf); Q_UNUSED(cap);
+    if (got != 0) *got = 0u;
+    return HAL_ERR_UNSUPPORTED;
+}
+void hal_tls_close(hal_tls *tls) { Q_UNUSED(tls); }
+
+int hal_audio_open(hal_audio **out, const hal_audio_config *cfg)
+{
+    hal_audio *audio;
+
+    if (out == 0) return HAL_ERR_INVAL;
+    *out = 0;
+    if (cfg == 0) return HAL_ERR_INVAL;
+    if (cfg->sample_rate != HAL_AUDIO_RATE_8000 && cfg->sample_rate != HAL_AUDIO_RATE_16000)
+        return HAL_ERR_INVAL;
+    if (cfg->frame_ms != HAL_AUDIO_FRAME_MS)
+        return HAL_ERR_INVAL;
+    if (cfg->mic_ring_frames < 2u || cfg->mic_ring_frames > 32u
+        || cfg->spk_ring_frames < 2u || cfg->spk_ring_frames > 32u)
+        return HAL_ERR_INVAL;
+
+    try {
+        audio = new hal_audio;
+        audio->rate = cfg->sample_rate;
+        audio->frame_samples = cfg->sample_rate / 1000u * 20u;
+        audio->frame_bytes = audio->frame_samples * 2u;
+        if (audio->frame_bytes > hal_u32(HalAudioMaxFrameBytes)) {
+            delete audio;
+            return HAL_ERR_INVAL;
+        }
+        audio->mic_cap = cfg->mic_ring_frames;
+        audio->spk_cap = cfg->spk_ring_frames;
+        audio->mic_ring = new hal_s16[hal_size(audio->mic_cap * audio->frame_samples)];
+        audio->spk_ring = new hal_s16[hal_size(audio->spk_cap * audio->frame_samples)];
+        audio->mic_buf.Set(audio->mic_storage, 0, TInt(audio->frame_bytes));
+        audio->spk_buf.Set(audio->spk_storage, 0, TInt(audio->frame_bytes));
+    } catch (...) {
+        return HAL_ERR_NOMEM;
+    }
+    *out = audio;
+    return HAL_OK;
+}
+
+int hal_audio_start(hal_audio *audio)
+{
+    TMdaAudioDataSettings mic_settings;
+    TMdaAudioDataSettings spk_settings;
+    TInt err = KErrNone;
+
+    if (audio == 0 || audio->mic_ring == 0 || audio->spk_ring == 0)
+        return HAL_ERR_INVAL;
+    if (audio->started) return HAL_OK;
+
+    audio->started = true;
+    audio->mic_ready = false;
+    audio->spk_ready = false;
+    audio->mic_pending = false;
+    audio->spk_pending = false;
+
+    TRAP(err, audio->mic = CMdaAudioInputStream::NewL(*audio));
+    if (err != KErrNone || audio->mic == 0) {
+        audio->started = false;
+        audio->mic = 0;
+        return HAL_ERR_IO;
+    }
+    TRAP(err, audio->spk = CMdaAudioOutputStream::NewL(*audio));
+    if (err != KErrNone || audio->spk == 0) {
+        delete audio->mic;
+        audio->mic = 0;
+        audio->spk = 0;
+        audio->started = false;
+        return HAL_ERR_IO;
+    }
+
+    mic_settings.Query();
+    mic_settings.iChannels = TMdaAudioDataSettings::EChannelsMono;
+    mic_settings.iSampleRate = (audio->rate == HAL_AUDIO_RATE_8000)
+        ? TMdaAudioDataSettings::ESampleRate8000Hz
+        : TMdaAudioDataSettings::ESampleRate16000Hz;
+    spk_settings.Query();
+    spk_settings.iChannels = TMdaAudioDataSettings::EChannelsMono;
+    spk_settings.iSampleRate = mic_settings.iSampleRate;
+
+    TRAP(err, audio->mic->Open(&mic_settings));
+    if (err != KErrNone) {
+        delete audio->mic;
+        delete audio->spk;
+        audio->mic = 0;
+        audio->spk = 0;
+        audio->started = false;
+        return HAL_ERR_IO;
+    }
+    TRAP(err, audio->spk->Open(&spk_settings));
+    if (err != KErrNone) {
+        delete audio->mic;
+        delete audio->spk;
+        audio->mic = 0;
+        audio->spk = 0;
+        audio->started = false;
+        return HAL_ERR_IO;
+    }
+    return HAL_OK;
+}
+
+void hal_audio_stop(hal_audio *audio)
+{
+    if (audio == 0) return;
+    audio->started = false;
+    if (audio->mic != 0) {
+        audio->mic->Stop();
+        delete audio->mic;
+        audio->mic = 0;
+    }
+    if (audio->spk != 0) {
+        audio->spk->Stop();
+        delete audio->spk;
+        audio->spk = 0;
+    }
+    audio->mic_ready = false;
+    audio->spk_ready = false;
+    audio->mic_pending = false;
+    audio->spk_pending = false;
+    audio->mic_count = 0;
+    audio->spk_count = 0;
+    audio->mic_head = 0;
+    audio->spk_head = 0;
+}
+
+void hal_audio_close(hal_audio *audio)
+{
+    if (audio == 0) return;
+    hal_audio_stop(audio);
+    delete audio;
+}
+
+int hal_audio_mic_read(hal_audio *audio, hal_s16 *frame)
+{
+    if (audio == 0 || audio->mic_ring == 0 || frame == 0) return HAL_ERR_INVAL;
+    if (!audio->started || audio->mic_count == 0) return HAL_ERR_AGAIN;
+    memcpy(frame, audio->mic_ring + audio->mic_head * audio->frame_samples,
+           audio->frame_bytes);
+    audio->mic_head = (audio->mic_head + 1u) % audio->mic_cap;
+    audio->mic_count--;
+    return HAL_OK;
+}
+
+int hal_audio_spk_write(hal_audio *audio, const hal_s16 *frame)
+{
+    hal_u32 slot;
+
+    if (audio == 0 || audio->spk_ring == 0 || frame == 0) return HAL_ERR_INVAL;
+    if (!audio->started || audio->spk_count >= audio->spk_cap) return HAL_ERR_AGAIN;
+    slot = (audio->spk_head + audio->spk_count) % audio->spk_cap;
+    memcpy(audio->spk_ring + slot * audio->frame_samples, frame,
+           audio->frame_bytes);
+    audio->spk_count++;
+    audio->pumpSpk();
+    return HAL_OK;
+}
+
+} // extern "C"

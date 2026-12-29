@@ -56,8 +56,10 @@ https://ovi.wunderwungiel.pl/item/708 (as of 17 October 2026 the version there i
   messages, the stateful encrypted control channel, the V2 call-setup
   controller, ICE/STUN Binding messages and candidates, a minimal host-candidate
   ICE agent, a V2-to-ICE-to-DTLS integration test, a simulated HAL and host
-  tests. It is vendored for the media
-  integration and is not linked into either application target yet.
+  tests. It is vendored and linked into the S60 target, and the S60
+  `CallSignaling` uses its C89 `call_control` channel. The QML/CLI targets do
+  not link it; the C++ media bridge (identity, ICE, DTLS, SRTP and Opus loop) is
+  still to come.
 - `tools/symbigram-cli/` - console harness: crypto self test, QR dump, and a live session
   driven by commands from `sgm-cmd.txt`; the way the protocol was verified against Telegram.
 
@@ -82,7 +84,11 @@ The resulting SIS depends on Qt 4.7.3 for S60v5; it does not bundle the Qt
 runtime. The build kit's S60v5 base may need `aknnotify.lib` copied from a newer
 Symbian base (the library is present on the phone). The shipped S60 target does
 not compile Pigler, Qt Quick or the QtDeclarative module, and address-book import
-is disabled because the S60v5 `cntdb.h` is rejected by GCCE 4.4.1.
+is disabled because the S60v5 `cntdb.h` is rejected by GCCE 4.4.1. It also builds
+and links the vendored C89 engine and mbedtls 3.6.8. Two S60 build details are worth
+knowing: `third_party/tgvoip/engine/hal.h` forwards to the VoIP HAL because Symbian's SDK
+has its own unrelated `epoc32/include/hal.h`, and the app's AES implementation lives in
+`src/core/aesctr.cpp` to avoid an `aes.o` collision with mbedtls's `aes.c`.
 
 Desktop (Qt 4.7.4 MinGW from the Qt SDK, which ships the Symbian components):
 
