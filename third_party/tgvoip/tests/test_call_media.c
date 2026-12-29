@@ -524,9 +524,14 @@ static int run_call(void)
 
     /* Receive-only interval first, then start both microphones. */
     for (i = 0; i < 10; ++i) {
-        hal_sim_advance_ms(20u);
+        hal_u32 before = ep_caller.media.frames_played;
+        hal_sim_advance_ms(i == 2 ? 40u : (i == 3 ? 0u : 20u));
         if (call_media_tick(&ep_caller.media, hal_now_ms()) != HAL_OK ||
             call_media_tick(&ep_callee.media, hal_now_ms()) != HAL_OK) break;
+        if (i == 2) CHECK(ep_caller.media.frames_played == before + 2u,
+                          "late timer catches up one speaker block");
+        if (i == 3) CHECK(ep_caller.media.frames_played == before,
+                          "early timer does not consume future audio");
     }
     CHECK(ep_caller.media.rtcp.rr_received && ep_callee.media.rtcp.rr_received,
           "SRTCP receiver reports before capture");

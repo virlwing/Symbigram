@@ -1,16 +1,10 @@
 /*
  * Small fixed-capacity Opus jitter buffer for one SSRC.
  *
- * One RTP packet carries one 20 ms Opus frame (no DTX), which is the shape the
- * voice call uses. The buffer sorts packets by RTP sequence number, waits for
- * target_depth frames before starting, decodes in order, drops late/duplicate
- * packets, and uses Opus PLC for gaps. When the buffer is completely starved
- * it outputs silence and pauses the sequence cursor until packets return.
- *
- * This Phase-2 buffer has a fixed target depth; adaptive depth and long
- * underrun resynchronisation are deliberately left for the call controller.
- * It owns no decoder; the caller supplies one. All storage (including payload
- * slots) is embedded in the arena-allocated object.
+ * Packets are ordered by sequence number and decoded at their native
+ * duration. Each speaker tick consumes 20 ms of PCM across packet boundaries.
+ * On starvation the sequence cursor waits for the next arrival. All storage
+ * is part of the call arena. The caller retains ownership of the decoder.
  */
 
 #ifndef TGVOIP_VOIP_JITTER_H
@@ -30,7 +24,7 @@ typedef struct voip_jitter voip_jitter;
 
 /*
  * capacity_frames: 2..32 slots.
- * target_depth_frames: playout prefill depth, 1..capacity_frames.
+ * target_depth_frames: prefill in 20 ms ticks, capped by packet capacity.
  * frame_samples: PCM samples per 20 ms frame (160 or 320).
  */
 int voip_jitter_create(voip_jitter **out, hal_arena *arena,
@@ -66,6 +60,9 @@ hal_u32 voip_jitter_plc_count(const voip_jitter *jb);
 hal_u32 voip_jitter_late_count(const voip_jitter *jb);
 hal_u32 voip_jitter_duplicate_count(const voip_jitter *jb);
 hal_u32 voip_jitter_drop_count(const voip_jitter *jb);
+hal_u32 voip_jitter_decoded_packets(const voip_jitter *jb);
+hal_u32 voip_jitter_long_packets(const voip_jitter *jb);
+hal_u32 voip_jitter_decode_errors(const voip_jitter *jb);
 
 #ifdef __cplusplus
 }

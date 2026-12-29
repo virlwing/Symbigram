@@ -120,6 +120,7 @@ typedef struct call_media {
     hal_u32 rtp_ts;
     hal_u32 frames_sent;
     hal_u32 frames_played;
+    hal_u32 next_playout_ms;
     hal_u32 rtp_received;
     hal_u32 rtp_drops;
     hal_u32 rtp_other_stream;

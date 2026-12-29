@@ -134,6 +134,17 @@ void voip_opus_decoder_destroy(voip_opus_decoder *decoder)
     }
 }
 
+hal_u32 voip_opus_packet_samples(voip_opus_decoder *decoder,
+                                  const hal_u8 *packet, hal_size packet_len)
+{
+    int samples;
+    if (!decoder || !packet || !packet_len || packet_len > VOIP_OPUS_MAX_PACKET_BYTES)
+        return 0u;
+    samples = opus_decoder_get_nb_samples((OpusDecoder *)decoder, packet,
+                                          (opus_int32)packet_len);
+    return samples > 0 ? (hal_u32)samples : 0u;
+}
+
 int voip_opus_decode(voip_opus_decoder *decoder,
                      const hal_u8 *packet, hal_size packet_len,
                      hal_s16 *pcm, hal_u32 frame_samples)

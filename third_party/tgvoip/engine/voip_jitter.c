@@ -4,7 +4,7 @@
 
 typedef struct voip_jitter_slot {
     hal_u16 seq;
-    hal_u32 timestamp;
+    hal_u32 samples;
     hal_u16 len;
     hal_bool present;
     hal_u8 payload[VOIP_JITTER_MAX_PACKET_BYTES];
@@ -21,6 +21,16 @@ struct voip_jitter {
     hal_u16 next_seq;
     hal_u16 highest_seq;
     hal_u32 buffered;
+    hal_u32 queued_samples;
+
+    /* At most 120 ms of mono Opus output at 16 kHz. No per-tick allocation. */
+    hal_s16 decoded[6u * 320u];
+    hal_u32 position;
+    hal_u32 remaining;
+    hal_u32 last_samples;
+    hal_u32 decoded_packets;
+    hal_u32 long_packets;
+    hal_u32 decode_errors;
 
     voip_jitter_slot slots[VOIP_JITTER_MAX_FRAMES];
 
@@ -95,6 +105,15 @@ int voip_jitter_push(voip_jitter *jb, hal_u16 rtp_seq, hal_u32 rtp_timestamp,
         return HAL_ERR_INVAL;
     }
 
+    (void)rtp_timestamp;
+    /* A gap longer than the entire window must not silence the rest of
+     * the call once all earlier packets have drained. */
+    if (jb->initialized && !jb->buffered &&
+        seq_delta(rtp_seq, jb->next_seq) >= (hal_s16)jb->capacity) {
+        jb->initialized = HAL_FALSE;
+        jb->started = HAL_FALSE;
+        jb->last_samples = 0u;
+    }
     if (!jb->initialized) {
         jb->initialized = HAL_TRUE;
         jb->next_seq = rtp_seq;
@@ -128,7 +147,8 @@ int voip_jitter_push(voip_jitter *jb, hal_u16 rtp_seq, hal_u32 rtp_timestamp,
         jb->highest_seq = rtp_seq;
     }
 
-    idx = (hal_u32)rtp_seq % jb->capacity;
+    /* The physical ring divides 65536, even when the receive window is 12. */
+    idx = (hal_u32)rtp_seq % VOIP_JITTER_MAX_FRAMES;
     slot = &jb->slots[idx];
     if (slot->present) {
         if (slot->seq == rtp_seq) {
@@ -140,7 +160,9 @@ int voip_jitter_push(voip_jitter *jb, hal_u16 rtp_seq, hal_u32 rtp_timestamp,
     }
 
     slot->seq = rtp_seq;
-    slot->timestamp = rtp_timestamp;
+    slot->samples = voip_opus_packet_samples(jb->decoder, payload, payload_len);
+    if (slot->samples > 6u * jb->frame_samples) slot->samples = 0u;
+    jb->queued_samples += slot->samples ? slot->samples : jb->frame_samples;
     slot->len = (hal_u16)payload_len;
     memcpy(slot->payload, payload, payload_len);
     slot->present = HAL_TRUE;
@@ -148,65 +170,76 @@ int voip_jitter_push(voip_jitter *jb, hal_u16 rtp_seq, hal_u32 rtp_timestamp,
     return HAL_OK;
 }
 
-int voip_jitter_tick(voip_jitter *jb, hal_s16 *pcm, hal_bool *played)
+/* Consume exactly one sequence number. The PCM can span several ticks. */
+static int decode_next(voip_jitter *jb)
 {
-    voip_jitter_slot *slot;
-    hal_u32 idx;
-    int span;
-    int rc;
-    int plc;
+    voip_jitter_slot *slot = &jb->slots[jb->next_seq % VOIP_JITTER_MAX_FRAMES];
+    hal_u32 samples = jb->last_samples ? jb->last_samples : jb->frame_samples;
+    int rc = HAL_ERR_INVAL;
 
-    if (jb == NULL || pcm == NULL || played == NULL) {
-        return HAL_ERR_INVAL;
-    }
-    *played = HAL_FALSE;
-    memset(pcm, 0, (hal_size)jb->frame_samples * sizeof(hal_s16));
-    if (!jb->initialized) {
-        return HAL_OK;
-    }
-
-    if (!jb->started) {
-        span = (int)seq_delta(jb->highest_seq, jb->next_seq) + 1;
-        if (span < (int)jb->target_depth) {
-            return HAL_OK;
-        }
-        jb->started = HAL_TRUE;
-    }
-
-    plc = 0;
-    rc = HAL_OK;
-    idx = (hal_u32)jb->next_seq % jb->capacity;
-    slot = &jb->slots[idx];
     if (slot->present && slot->seq == jb->next_seq) {
-        rc = voip_opus_decode(jb->decoder, slot->payload, slot->len,
-                              pcm, jb->frame_samples);
         slot->present = HAL_FALSE;
-        jb->buffered--;
-        if (rc != HAL_OK) {
-            plc = 1;
-            rc = voip_opus_decode(jb->decoder, NULL, 0,
-                                  pcm, jb->frame_samples);
+        --jb->buffered;
+        jb->queued_samples -= slot->samples ? slot->samples : jb->frame_samples;
+        if (slot->samples) {
+            samples = slot->samples;
+            rc = voip_opus_decode(jb->decoder, slot->payload, slot->len,
+                                  jb->decoded, samples);
         }
-    } else if (jb->buffered != 0) {
-        /* There are newer packets, so this missing frame is a real gap. */
-        plc = 1;
-        rc = voip_opus_decode(jb->decoder, NULL, 0, pcm, jb->frame_samples);
-    } else {
-        /* Fully starved: hold the sequence cursor and wait for packets. */
-        return HAL_OK;
-    }
-
-    if (plc) {
-        jb->plc_count++;
+        if (rc == HAL_OK) {
+            jb->last_samples = samples;
+            ++jb->decoded_packets;
+            if (samples > jb->frame_samples) ++jb->long_packets;
+        } else {
+            ++jb->decode_errors;
+        }
     }
     if (rc != HAL_OK) {
-        memset(pcm, 0, (hal_size)jb->frame_samples * sizeof(hal_s16));
+        ++jb->plc_count;
+        rc = voip_opus_decode(jb->decoder, NULL, 0, jb->decoded, samples);
     }
-
     jb->next_seq = (hal_u16)(jb->next_seq + 1u);
-    jb->frames_played++;
-    *played = HAL_TRUE;
+    jb->position = 0u;
+    jb->remaining = rc == HAL_OK ? samples : 0u;
     return rc;
+}
+
+int voip_jitter_tick(voip_jitter *jb, hal_s16 *pcm, hal_bool *played)
+{
+    hal_u32 written = 0u;
+
+    if (!jb || !pcm || !played) return HAL_ERR_INVAL;
+    *played = HAL_FALSE;
+    memset(pcm, 0, (hal_size)jb->frame_samples * sizeof(hal_s16));
+    while (written < jb->frame_samples) {
+        hal_u32 n;
+        if (!jb->remaining) {
+            int rc;
+            if (!jb->buffered) break;
+            if (!jb->started) {
+                hal_u32 span = (hal_u32)seq_delta(jb->highest_seq, jb->next_seq) + 1u;
+                /* Count a missing packet as one tick. Never wait beyond
+                 * the sequence window, even with very short packets. */
+                hal_u32 ready = jb->queued_samples + (span - jb->buffered) * jb->frame_samples;
+                if (span < jb->capacity && ready < jb->target_depth * jb->frame_samples)
+                    break;
+                jb->started = HAL_TRUE;
+            }
+            rc = decode_next(jb);
+            if (rc != HAL_OK) return rc;
+        }
+        n = jb->frame_samples - written;
+        if (n > jb->remaining) n = jb->remaining;
+        memcpy(pcm + written, jb->decoded + jb->position, n * sizeof(*pcm));
+        jb->position += n;
+        jb->remaining -= n;
+        written += n;
+    }
+    if (written) {
+        ++jb->frames_played;
+        *played = HAL_TRUE;
+    }
+    return HAL_OK;
 }
 
 hal_bool voip_jitter_started(const voip_jitter *jb)
@@ -237,4 +270,19 @@ hal_u32 voip_jitter_duplicate_count(const voip_jitter *jb)
 hal_u32 voip_jitter_drop_count(const voip_jitter *jb)
 {
     return jb == NULL ? 0 : jb->drop_count;
+}
+
+hal_u32 voip_jitter_decoded_packets(const voip_jitter *jb)
+{
+    return jb ? jb->decoded_packets : 0u;
+}
+
+hal_u32 voip_jitter_long_packets(const voip_jitter *jb)
+{
+    return jb ? jb->long_packets : 0u;
+}
+
+hal_u32 voip_jitter_decode_errors(const voip_jitter *jb)
+{
+    return jb ? jb->decode_errors : 0u;
 }

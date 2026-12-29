@@ -241,6 +241,14 @@ QString CallMediaBridge::summary() const
                 .arg(m_media->frames_sent).arg(m_media->rtp_received);
         result += tr("\nMic signal %1/%2, speaker %3/%4")
                 .arg(m_micSignal).arg(m_micFrames).arg(m_spkSignal).arg(m_media->frames_played);
+        const voip_jitter *jb = m_media->jitter;
+        result += tr("\nDecoded %1, over 20 ms %2, errors %3")
+                .arg(voip_jitter_decoded_packets(jb)).arg(voip_jitter_long_packets(jb))
+                .arg(voip_jitter_decode_errors(jb));
+        const unsigned skipped = voip_jitter_drop_count(jb) + voip_jitter_late_count(jb)
+                                 + voip_jitter_duplicate_count(jb);
+        if (skipped || voip_jitter_plc_count(jb))
+            result += tr("\nSkipped %1, concealed %2").arg(skipped).arg(voip_jitter_plc_count(jb));
         if (!m_media->ctrl.peer_audio_ssrc) result += tr("\nWaiting for peer audio offer");
         if (m_media->rtp_other_stream || m_media->rtp_drops)
             result += tr("\nOther stream %1, codec %2, drops %3")

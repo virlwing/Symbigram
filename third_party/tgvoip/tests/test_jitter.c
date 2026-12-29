@@ -239,6 +239,85 @@ static void test_duplicate_late_and_starve(voip_opus_decoder *dec)
     voip_jitter_destroy(jb);
 }
 
+/* A peer can pack several speaker ticks into one packet, or split
+ * one tick between packets. Check PCM against a continuous Opus decode. */
+static void test_packet_size(hal_u32 samples)
+{
+    voip_opus_encoder *enc = NULL;
+    voip_opus_decoder *ref = NULL;
+    voip_opus_decoder *dec = NULL;
+    voip_jitter *jb;
+    hal_s16 input[960];
+    hal_s16 expected[8 * 960];
+    hal_s16 pcm[320];
+    hal_u32 phase = 0u;
+    hal_u32 i;
+    hal_u32 ticks = 0u;
+    hal_bool played;
+
+    CHECK(voip_opus_encoder_create(&enc, 16000u, 20000u) == HAL_OK, "duration encoder");
+    CHECK(voip_opus_decoder_create(&ref, 16000u) == HAL_OK, "reference decoder");
+    CHECK(voip_opus_decoder_create(&dec, 16000u) == HAL_OK, "duration decoder");
+    jb = make_jitter(dec, 12u, 4u);
+    CHECK(jb != NULL, "duration jitter");
+    if (jb == NULL || !enc || !ref || !dec) return;
+    for (i = 0; i < 8u; ++i) {
+        fill_tone(input, samples, &phase, 19u + i);
+        CHECK(voip_opus_encode(enc, input, samples, packets[i], sizeof(packets[i]),
+                               &packet_len[i]) == HAL_OK, "encode variable packet");
+        CHECK(voip_opus_decode(ref, packets[i], packet_len[i], expected + i * samples,
+                               samples) == HAL_OK, "decode reference packet");
+        CHECK(voip_jitter_push(jb, (hal_u16)(999u + i), i * samples * 3u,
+                               packets[i], packet_len[i]) == HAL_OK, "push variable packet");
+    }
+    for (i = 0; i < 8u * samples; i += 320u) {
+        CHECK(voip_jitter_tick(jb, pcm, &played) == HAL_OK, "play variable packet");
+        if (!played || memcmp(pcm, expected + i, sizeof(pcm)) != 0) break;
+        ++ticks;
+    }
+    if (ticks != 8u * samples / 320u)
+        fprintf(stderr, "%u ms packets: %u matching speaker ticks of %u, PLC %u\n",
+                (unsigned)samples / 16u, (unsigned)ticks, (unsigned)samples / 40u,
+                (unsigned)voip_jitter_plc_count(jb));
+    CHECK(ticks == 8u * samples / 320u, "all PCM delivered once in 20 ms blocks");
+    CHECK(!voip_jitter_plc_count(jb), "valid packet durations need no concealment");
+    CHECK(voip_jitter_decoded_packets(jb) == 8u && !voip_jitter_decode_errors(jb),
+          "count packets separately from speaker ticks");
+    CHECK(voip_jitter_long_packets(jb) == (samples > 320u ? 8u : 0u),
+          "diagnose multi-tick packets");
+    CHECK(voip_jitter_tick(jb, pcm, &played) == HAL_OK && !played, "no stale audio");
+    voip_jitter_destroy(jb);
+    voip_opus_decoder_destroy(dec);
+    voip_opus_decoder_destroy(ref);
+    voip_opus_encoder_destroy(enc);
+}
+
+static void test_wrap_and_restart(voip_opus_decoder *dec)
+{
+    voip_jitter *jb = make_jitter(dec, 12u, 4u);
+    hal_u32 i;
+    hal_u32 played;
+    hal_u8 malformed[1] = { 0xffu };
+    CHECK(jb != NULL, "restart jitter");
+    if (!jb) return;
+    for (i = 0u; i < 12u; ++i) {
+        CHECK(voip_jitter_push(jb, (hal_u16)(65530u + i), i * 960u,
+                               packets[i], packet_len[i]) == HAL_OK, "wrap packet");
+    }
+    CHECK(play_ticks(jb, dec, 12, &played) && played == 12u &&
+          !voip_jitter_plc_count(jb) && !voip_jitter_drop_count(jb),
+          "12-packet window spans sequence wrap");
+    CHECK(voip_jitter_push(jb, 100u, 96000u, malformed, 1u) == HAL_OK, "malformed Opus");
+    for (i = 1u; i < 4u; ++i) {
+        CHECK(voip_jitter_push(jb, (hal_u16)(100u + i), (100u + i) * 960u,
+                               packets[i], packet_len[i]) == HAL_OK, "restart packet");
+    }
+    CHECK(play_ticks(jb, dec, 4, &played) && played == 4u &&
+          voip_jitter_decode_errors(jb) == 1u && voip_jitter_plc_count(jb) == 1u &&
+          voip_jitter_decoded_packets(jb) == 15u, "resume after gap and malformed packet");
+    voip_jitter_destroy(jb);
+}
+
 int main(void)
 {
     voip_opus_decoder *dec;
@@ -257,6 +336,11 @@ int main(void)
     test_missing_packet(dec);
     test_duplicate_late_and_starve(dec);
 
+    test_wrap_and_restart(dec);
+    test_packet_size(160u);
+    test_packet_size(320u);
+    test_packet_size(640u);
+    test_packet_size(960u);
     voip_opus_decoder_destroy(dec);
     if (checks_failed != 0) {
         fprintf(stderr, "%d of %d checks failed\n", checks_failed, checks_run);

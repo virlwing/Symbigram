@@ -369,6 +369,7 @@ static int start_media(call_media *m)
     else
         m->rtp_ts = 0u;
     m->rtcp.next = m->io.now_ms(m->io.ctx) + 100u;
+    m->next_playout_ms = m->io.now_ms(m->io.ctx) + VOIP_OPUS_FRAME_MS;
     m->media_started = 1;
     emit_event(m, CALL_MEDIA_EVENT_MEDIA_ACTIVE, 0);
     return HAL_OK;
@@ -760,8 +761,18 @@ int call_media_tick(call_media *m, hal_u32 now_ms)
         if (rc != HAL_OK) return rc;
         rc = voice_send_rtcp(m, now_ms, sender_for(active_route(m)));
         if (rc != HAL_OK) return fail(m, rc);
-        rc = play_audio_frame(m);
-        if (rc != HAL_OK) return rc;
+        /* Qt timer intervals can run long on S60. Pace playback in elapsed
+         * time, with at most one extra speaker block per callback. */
+        {
+            int budget = 2;
+            while (budget-- > 0 && (hal_s32)(now_ms - m->next_playout_ms) >= 0) {
+                rc = play_audio_frame(m);
+                if (rc != HAL_OK) return rc;
+                m->next_playout_ms += VOIP_OPUS_FRAME_MS;
+            }
+            if ((hal_s32)(now_ms - m->next_playout_ms) >= 0)
+                m->next_playout_ms = now_ms + VOIP_OPUS_FRAME_MS;
+        }
     } else if (m->dtls_done && m->negotiated) {
         rc = start_media(m);
         if (rc != HAL_OK) return rc;

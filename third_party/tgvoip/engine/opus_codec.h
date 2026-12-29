@@ -1,5 +1,5 @@
 /*
- * Fixed-point libopus wrapper for one mono 20 ms voice stream.
+ * Fixed-point libopus wrapper for one mono voice stream.
  *
  * libopus itself is built with OPUS_FIXED_POINT=1 and without the float API.
  * Encoder/decoder state is created once per call; per-frame encode/decode/PLC
@@ -43,6 +43,10 @@ int voip_opus_encode(voip_opus_encoder *encoder,
 
 int voip_opus_decoder_create(voip_opus_decoder **out, hal_u32 sample_rate);
 void voip_opus_decoder_destroy(voip_opus_decoder *decoder);
+
+/* Number of mono samples at the decoder rate, or zero on invalid framing. */
+hal_u32 voip_opus_packet_samples(voip_opus_decoder *decoder,
+                                  const hal_u8 *packet, hal_size packet_len);
 
 /*
  * Decode one packet into exactly frame_samples PCM samples.
