@@ -59,3 +59,16 @@ startup remain untested. The earlier network fault could still occur there.
   Symbigram...” and “Connecting to Telegram”. The emulator logged a read
   and write fault at 0x9E14970 after loading avkonfep.dll. Login and live
   voice were not verified.
+
+## X6 heap monitor
+
+Settings > Live heap monitor toggles the footer. It defaults to on. Every
+three seconds while visible outside the proxy editor, the UI samples
+Symbian User::AllocSize on the main thread. Peak is the largest sample since
+launch. Short spikes, separate heaps, graphics server allocations, code and
+stacks can be missed. This is not a phone-wide RAM measurement.
+
+For a quick comparison, start signed in with the same account and proxy,
+scroll the Chats list four times, switch to Calls and let the reading settle.
+Check that avatars render, the monitor toggles and the connection stays online.
+For deployment, repeat on hardware with media downloads and an active call.

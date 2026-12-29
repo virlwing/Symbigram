@@ -139,6 +139,7 @@ private slots:
     void onJumpToRow(int row);
     void onCallChanged();
     void onCallTick();
+    void sampleHeap();
     void onRepaintUi();
     void onNoticeChanged();
     void onNoticeTimeout();
@@ -239,6 +240,10 @@ private:
     QLabel *m_toast;
     QTimer *m_noticeTimer;
     QTimer *m_callTimer;
+    QTimer *m_heapTimer;
+    int m_heapKiB;
+    int m_peakKiB;
+    int m_meterHeight;
 
     Page m_page;
     Tab m_tab;

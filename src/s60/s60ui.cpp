@@ -7,12 +7,16 @@
 #include "chatsmodel.h"
 #include "messagesmodel.h"
 
+#ifdef Q_OS_SYMBIAN
+#include <e32base.h>
+#endif
 #include <QAbstractAnimation>
 #include <QAction>
 #include <QApplication>
 #include <QCoreApplication>
 #include <QEasingCurve>
 #include <QFontMetrics>
+#include <QImageReader>
 #include <QKeyEvent>
 #include <QLabel>
 #include <QVBoxLayout>
@@ -23,6 +27,7 @@
 #include <QMenu>
 #include <QMessageBox>
 #include <QMouseEvent>
+#include <QPaintEvent>
 #include <QPainter>
 #include <QPainterPath>
 #include <QPixmap>
@@ -40,6 +45,8 @@ namespace {
 
 const int ChatRowHeight = 64;
 const int SettingsRowHeight = 62;
+const int MeterHeight = 20;
+const int SettingsCount = 6;
 
 QString T(const char *text)
 {
@@ -97,13 +104,21 @@ void paintAvatar(QPainter &p, const QRect &rect, const QString &initials, const 
         if (QPixmapCache::find(key, pixmap)) {
             loaded = true;
         } else {
-            QPixmap source;
-            if (source.load(QUrl(url).toLocalFile())) {
-                const QPixmap scaled = source.scaled(rect.size(), Qt::KeepAspectRatioByExpanding,
-                                                     Qt::SmoothTransformation);
-                pixmap = scaled.copy((scaled.width() - rect.width()) / 2,
-                                     (scaled.height() - rect.height()) / 2,
-                                     rect.width(), rect.height());
+            // Decode near display size. QPixmap::load also caches the original
+            // file, which wastes RAM when only a 32 or 42 px crop is displayed.
+            QImageReader reader(QUrl(url).toLocalFile());
+            const QSize original = reader.size();
+            if (original.isValid() && !original.isEmpty()) {
+                QSize target = original;
+                target.scale(rect.size(), Qt::KeepAspectRatioByExpanding);
+                if (target.width() <= 512 && target.height() <= 512)
+                    reader.setScaledSize(target);
+            }
+            const QImage scaled = reader.scaledSize().isValid() ? reader.read() : QImage();
+            if (!scaled.isNull()) {
+                const QRect crop((scaled.width() - rect.width()) / 2,
+                                 (scaled.height() - rect.height()) / 2, rect.width(), rect.height());
+                pixmap = QPixmap::fromImage(scaled.rect() == crop ? scaled : scaled.copy(crop));
                 QPixmapCache::insert(key, pixmap);
                 loaded = true;
             }
@@ -587,7 +602,8 @@ S60Ui::S60Ui(AppController *app, QWidget *parent)
       m_chatDelegate(0), m_messageDelegate(0), m_chatList(0), m_messageList(0),
       m_phone(0), m_code(0), m_password(0), m_composer(0), m_loginButton(0), m_proxyPanel(0), m_probe(0),
       m_joinButton(0), m_callAnswer(0), m_callDecline(0), m_toast(0),
-      m_noticeTimer(0), m_callTimer(0), m_page(LoginPage), m_tab(ChatsTab),
+      m_noticeTimer(0), m_callTimer(0), m_heapTimer(new QTimer(this)),
+      m_heapKiB(-1), m_peakKiB(0), m_meterHeight(0), m_page(LoginPage), m_tab(ChatsTab),
       m_softH(48), m_topH(38), m_chatHeaderH(56), m_composerH(46), m_messageWidth(360),
       m_forceBottom(false), m_loginStatusY(0), m_loginStatusH(0), m_loginErrorY(0),
       m_loginErrorH(0), m_loginLabelY(0), m_loginFieldY(0), m_loginHintY(0),
@@ -598,6 +614,14 @@ S60Ui::S60Ui(AppController *app, QWidget *parent)
     setAttribute(Qt::WA_OpaquePaintEvent, true);
 
     QSettings settings(QLatin1String("Symbigram"), QLatin1String("Symbigram"));
+    connect(m_heapTimer, SIGNAL(timeout()), this, SLOT(sampleHeap()));
+    m_heapTimer->setInterval(3000);
+#ifdef Q_OS_SYMBIAN
+    if (settings.value(QLatin1String("ui/liveHeap"), true).toBool()) {
+        m_meterHeight = MeterHeight;
+        m_heapTimer->start();
+    }
+#endif
     m_dark = settings.value(QLatin1String("ui/s60Theme"), QLatin1String("light")).toString()
              == QLatin1String("dark");
     m_theme = s60Theme(m_dark);
@@ -858,7 +882,7 @@ void S60Ui::layoutChildren()
     if (m_proxyPanel) m_proxyPanel->setGeometry(rect());
     const int w = width();
     const int h = height();
-    m_softH = qBound(44, h / 12, 52);
+    m_softH = qBound(44, h / 12, 52) + m_meterHeight;
     m_messageWidth = w;
 
     m_chatList->setGeometry(0, m_topH, w, qMax(0, h - m_topH - m_softH));
@@ -972,12 +996,12 @@ int S60Ui::settingsRowAt(int y) const
     if (m_page != TabsPage || m_tab != SettingsTab) return -1;
     if (y < m_topH || y >= height() - m_softH) return -1;
     const int row = (y - m_topH) / SettingsRowHeight;
-    return (row >= 0 && row < 5) ? row : -1;
+    return (row >= 0 && row < SettingsCount) ? row : -1;
 }
 
 bool S60Ui::onSoftKey(int x, int y, bool *left)
 {
-    if (y < height() - m_softH) return false;
+    if (y < height() - m_softH + m_meterHeight) return false;
     const int margin = 2;
     const int gap = 2;
     const int bw = (width() - 2 * margin - gap) / 2;
@@ -1048,6 +1072,17 @@ void S60Ui::mousePressEvent(QMouseEvent *event)
                 confirmLogOut();
             } else if (row == 4) {
                 showAbout();
+            } else if (row == 5) {
+#ifdef Q_OS_SYMBIAN
+                m_meterHeight = m_meterHeight ? 0 : MeterHeight;
+                QSettings settings(QLatin1String("Symbigram"), QLatin1String("Symbigram"));
+                settings.setValue(QLatin1String("ui/liveHeap"), m_meterHeight != 0);
+                if (m_meterHeight) {
+                    m_heapTimer->start();
+                    sampleHeap();
+                } else m_heapTimer->stop();
+                refreshUi();
+#endif
             }
             event->accept();
             return;
@@ -1928,7 +1963,7 @@ void S60Ui::paintSettings(QPainter &p)
     QString account = name;
     if (!m_app->mySubtitle().isEmpty()) account += QLatin1String(" - ") + m_app->mySubtitle();
 
-    for (int i = 0; i < 5; ++i) {
+    for (int i = 0; i < SettingsCount; ++i) {
         const QRect row(0, top + i * SettingsRowHeight, w, SettingsRowHeight);
         if (row.top() >= height() - m_softH) break;
         p.fillRect(row, m_theme.window);
@@ -1964,6 +1999,15 @@ void S60Ui::paintSettings(QPainter &p)
             subtitle = tr("Version %1").arg(m_app->version());
             action = true;
             break;
+        case 5:
+            title = tr("Live heap monitor");
+#ifdef Q_OS_SYMBIAN
+            subtitle = m_meterHeight ? tr("On / sampled every 3 seconds") : tr("Off / tap to enable");
+            action = true;
+#else
+            subtitle = tr("Available on Symbian");
+#endif
+            break;
         default: break;
         }
 
@@ -1976,19 +2020,43 @@ void S60Ui::paintSettings(QPainter &p)
     }
 }
 
+// User::AllocSize reports this thread's allocator, not device RAM.
+// Keep only two counters. The peak is a sample, not an allocation trace.
+void S60Ui::sampleHeap()
+{
+#ifdef Q_OS_SYMBIAN
+    if (!m_meterHeight || !isVisible() || isMinimized() || m_proxyPanel) return;
+    TInt bytes = 0;
+    User::AllocSize(bytes);
+    const int used = bytes / 1024;
+    if (m_heapKiB == used) return;
+    m_heapKiB = used;
+    m_peakKiB = qMax(m_peakKiB, used);
+    update(0, height() - m_softH, width(), m_meterHeight);
+#endif
+}
+
 void S60Ui::paintSoftKeys(QPainter &p)
 {
     const int w = width();
-    const int y = height() - m_softH;
-    p.fillRect(QRect(0, y, w, m_softH), m_theme.softBar);
+    const int buttonHeight = m_softH - m_meterHeight;
+    const int y = height() - buttonHeight;
+    if (m_meterHeight) {
+        const QRect strip(0, y - m_meterHeight, w, m_meterHeight);
+        p.fillRect(strip, m_theme.tabBar);
+        const QString label = m_heapKiB < 0 ? tr("Measuring heap...")
+            : tr("Heap %1 KiB    Peak %2 KiB").arg(m_heapKiB).arg(m_peakKiB);
+        drawElided(p, strip, label, uiFont(13, true), m_theme.tabText, Qt::AlignCenter);
+    }
+    p.fillRect(QRect(0, y, w, buttonHeight), m_theme.softBar);
     p.setPen(m_theme.softBorder);
     p.drawLine(0, y, w, y);
 
     const int margin = 2;
     const int gap = 2;
     const int bw = (w - 2 * margin - gap) / 2;
-    const QRect left(margin, y + 2, bw, m_softH - 4);
-    const QRect right(margin + bw + gap, y + 2, w - margin - (margin + bw + gap), m_softH - 4);
+    const QRect left(margin, y + 2, bw, buttonHeight - 4);
+    const QRect right(margin + bw + gap, y + 2, w - margin - (margin + bw + gap), buttonHeight - 4);
     const QStringList labels = QStringList() << m_softLeft << m_softRight;
     const QRect rects[2] = { left, right };
     for (int i = 0; i < 2; ++i) {
@@ -2005,8 +2073,11 @@ void S60Ui::paintSoftKeys(QPainter &p)
 
 void S60Ui::paintEvent(QPaintEvent *event)
 {
-    Q_UNUSED(event);
     QPainter p(this);
+    if (m_meterHeight && event->rect().top() >= height() - m_softH) {
+        paintSoftKeys(p);
+        return;
+    }
     p.setRenderHint(QPainter::Antialiasing, true);
     p.fillRect(rect(), m_theme.window);
 

@@ -54,7 +54,7 @@ int main(int argc, char *argv[])
 
     // The list avatars are small, and the X6 has 128 MB of RAM in total.  A few avatar
     // thumbnails are useful; an unbounded pixmap cache is not.
-    QPixmapCache::setCacheLimit(4096);
+    QPixmapCache::setCacheLimit(1024);
 
     qRegisterMetaType<TlObject>("TlObject");
     qRegisterMetaType<TgPeer>("TgPeer");

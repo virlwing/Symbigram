@@ -31,7 +31,12 @@ namespace
     const int ChunkSize = 128 * 1024;
     const int PartSize = 128 * 1024;
     const qint64 BigFileThreshold = Q_INT64_C(10) * 1024 * 1024;
+#ifdef SGM_S60V5
+    // Limit simultaneous file responses on the X6. Keep Telegram's chunk alignment.
+    const int MaxActiveDownloads = 2;
+#else
     const int MaxActiveDownloads = 3;
+#endif
 
 #ifdef SGM_S60V5
     bool reflectorEntry(const TgCallConnection &c)

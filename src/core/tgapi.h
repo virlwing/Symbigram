@@ -35,7 +35,11 @@ class TgPeerCache
 {
 public:
     /// How many unprotected peers to keep. Roughly 400 bytes each, so this is under a megabyte.
+#ifdef SGM_S60V5
+    static const int KTransientLimit = 768;
+#else
     static const int KTransientLimit = 2000;
+#endif
 
     bool contains(const TgPeer &p) const { return m_infos.contains(p.key()); }
     TgPeerInfo info(const TgPeer &p) const { return m_infos.value(p.key()); }
